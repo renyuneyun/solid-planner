@@ -1,8 +1,5 @@
 <template>
-  <div
-    class="task-item-with-context"
-    :class="{ 'is-completing': completing }"
-  >
+  <div class="task-item-with-context" :class="{ 'is-completing': completing }">
     <!-- Parent tasks (shown greyed out for context) -->
     <div v-if="showParent && parentTasks.length > 0" class="parent-context">
       <div
@@ -39,7 +36,9 @@
         <span class="task-name" :class="{ completed: task.completed }">
           {{ task.name }}
         </span>
-        <span v-if="completing" class="completing-badge">Done — click to undo</span>
+        <span v-if="completing" class="completing-badge"
+          >Done — click to undo</span
+        >
         <span
           v-if="isTaskOverdue"
           class="overdue-badge"
@@ -56,16 +55,16 @@
         <button
           v-if="canPostpone && !isPostponed && !completing"
           class="postpone-btn"
-          title="Move to This Week for now (restored automatically after a few hours)"
+          title="Hide from Focus Now temporarily"
           @click="handlePostpone"
         >
-          Later
+          Postpone
         </button>
         <span v-if="isPostponed" class="postponed-badge">Postponed</span>
         <button
           v-if="isPostponed"
           class="restore-btn"
-          title="Restore to Focus Now"
+          title="Return to the weekly plan"
           @click="handleRestore"
         >
           Restore
@@ -77,6 +76,8 @@
       </div>
 
       <div class="task-meta">
+        <span v-if="focusReason && !isTaskOverdue">Suggested next</span>
+        <span v-if="carryover">Carried over</span>
         <span v-if="deadline" class="deadline">
           {{ deadlineLabel }}: {{ formatDate(deadline) }}
           <span class="days-until">({{ daysUntilText }})</span>
@@ -109,7 +110,7 @@
           {{ child.name }}
         </span>
         <span
-          v-if="isOverdue(child)"
+          v-if="child.endDate && isOverdue(child)"
           class="overdue-badge-small"
           title="This task is overdue"
           >!</span
@@ -134,6 +135,8 @@ interface Props {
   task: TaskClass
   showParent?: boolean
   priority?: boolean
+  focusReason?: boolean
+  carryover?: boolean
   tasksInGroup?: TaskClass[] // All tasks in the same priority group
   completing?: boolean // Task was just marked complete; still shown briefly for undo
   canPostpone?: boolean // Show "Later" button (focusNow tasks)
@@ -150,10 +153,10 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  (e: 'select', task: TaskClass): void
-  (e: 'complete', task: TaskClass): void
-  (e: 'postpone', task: TaskClass): void
-  (e: 'restore', task: TaskClass): void
+  select: [TaskClass]
+  complete: [TaskClass]
+  postpone: [TaskClass]
+  restore: [TaskClass]
 }>()
 
 const store = useTaskStore()
@@ -195,7 +198,9 @@ const childrenInGroup = computed((): { task: TaskClass; depth: number }[] => {
 })
 
 // Check if task is overdue
-const isTaskOverdue = computed(() => isOverdue(props.task))
+const isTaskOverdue = computed(
+  () => Boolean(props.task.endDate) && isOverdue(props.task),
+)
 
 // Get deadline (either explicit or soft deadline)
 const deadline = computed(() => {
@@ -211,8 +216,10 @@ const daysUntil = computed(() => getDaysUntilDeadline(props.task))
 
 const daysUntilText = computed(() => {
   const days = daysUntil.value
-  if (days < 0) {
-    return `${Math.abs(days)} days overdue`
+  if (isOverdue(props.task)) {
+    if (!props.task.endDate) return 'target passed'
+    if (days === 0) return 'overdue today'
+    return `overdue by ${Math.abs(days)}d`
   } else if (days === 0) {
     return 'due today'
   } else if (days === 1) {
@@ -241,13 +248,11 @@ function formatDate(date: Date): string {
 
 // Toggle task completion
 function toggleComplete() {
-  props.task.completed = !props.task.completed
   emit('complete', props.task)
 }
 
 // Toggle child task completion
 function toggleChildComplete(child: TaskClass) {
-  child.completed = !child.completed
   emit('complete', child)
 }
 
@@ -295,7 +300,7 @@ function selectTask() {
 }
 
 .main-task {
-  padding: 1rem;
+  padding: 0.65rem 0.85rem;
   background: var(--color-surface);
   border: 1px solid var(--color-border-light);
   border-radius: 8px;
@@ -323,6 +328,7 @@ function selectTask() {
 
 .task-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   margin-bottom: 0.5rem;
@@ -471,7 +477,9 @@ function selectTask() {
   border: 1px solid var(--color-border-medium);
   border-radius: 4px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
   white-space: nowrap;
   margin-left: auto;
 }
@@ -501,7 +509,9 @@ function selectTask() {
   border: 1px solid var(--color-accent);
   border-radius: 4px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
   white-space: nowrap;
 }
 

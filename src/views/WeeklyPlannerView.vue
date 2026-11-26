@@ -1,31 +1,51 @@
 <template>
   <section class="weekly-planner-view">
     <div class="app-container">
-      <h1 class="view-title">Weekly Planner</h1>
+      <header class="planner-header">
+        <h1 class="view-title">Weekly Planner</h1>
+        <p class="week-dates">{{ formatWeekDateRange(0) }}</p>
+      </header>
+      <form class="quick-capture" @submit.prevent="captureTask">
+        <label class="sr-only" for="weekly-task-name">Task title</label>
+        <input
+          id="weekly-task-name"
+          v-model="taskName"
+          placeholder="Add a task…"
+          :readonly="capturing || Boolean(captureError)"
+        />
+        <button class="btn-primary" :disabled="capturing || !taskName.trim()">
+          {{ captureError ? 'Retry' : 'Add task' }}
+        </button>
+      </form>
+      <p v-if="captureError" role="alert">{{ captureError }}</p>
+      <div v-if="undoAction" class="action-feedback">
+        <span role="status">{{ undoAction.message }}</span>
+        <button class="undo-action" type="button" @click="undoLastAction">
+          Undo
+        </button>
+      </div>
+      <p v-if="actionError" role="alert">{{ actionError }}</p>
 
       <!-- Focus Now Section -->
       <div class="focus-section">
         <h2 class="section-title">Focus Now</h2>
-        <p class="section-description">
-          {{
-            focusNowDisplayTasks.length === 0
-              ? 'No urgent tasks - great job!'
-              : 'These tasks need your immediate attention'
-          }}
+        <p v-if="!focusNowMergedTasks.length" class="section-description">
+          Nothing in focus right now.
         </p>
-        <div v-if="focusNowDisplayTasks.length > 0" class="task-list">
+        <div v-if="focusNowMergedTasks.length > 0" class="task-list">
           <TaskItemWithContext
-            v-for="task in focusNowDisplayTasks"
+            v-for="task in focusNowMergedTasks"
             :key="task.id"
             :task="task"
             :show-parent="true"
             :priority="true"
-            :tasks-in-group="focusNowMergedTasks"
+            :focus-reason="true"
+            :carryover="isCarryover(task)"
             :completing="pendingCompletions.has(task.id)"
             :can-postpone="true"
             :is-postponed="false"
             @select="openTask"
-            @complete="completeTask"
+            @complete="toggleCompletion"
             @postpone="postponeTask"
           />
         </div>
@@ -34,12 +54,8 @@
       <!-- This Week Section -->
       <div class="week-section">
         <h2 class="section-title">This Week</h2>
-        <p class="section-description">
-          {{
-            thisWeekDisplayTasks.length === 0
-              ? 'No other tasks this week'
-              : 'Other tasks to complete this week'
-          }}
+        <p v-if="!thisWeekDisplayTasks.length" class="section-description">
+          No other tasks this week.
         </p>
         <div v-if="thisWeekDisplayTasks.length > 0" class="task-list">
           <TaskItemWithContext
@@ -51,18 +67,37 @@
             :tasks-in-group="thisWeekMergedTasks"
             :completing="pendingCompletions.has(task.id)"
             :can-postpone="false"
-            :is-postponed="postponedIds.has(task.id)"
+            :carryover="isCarryover(task)"
             @select="openTask"
-            @complete="completeTask"
-            @restore="restoreTask"
+            @complete="toggleCompletion"
           />
         </div>
       </div>
 
+      <details
+        v-if="effectiveCategorized.postponed.length"
+        class="postponed-section"
+      >
+        <summary>
+          Postponed ({{ effectiveCategorized.postponed.length }})
+        </summary>
+        <div class="task-list">
+          <TaskItemWithContext
+            v-for="task in effectiveCategorized.postponed"
+            :key="task.id"
+            :task="task"
+            show-parent
+            is-postponed
+            @select="openTask"
+            @complete="toggleCompletion"
+            @restore="restoreTask"
+          />
+        </div>
+      </details>
+
       <!-- Upcoming Weeks Section -->
-      <div v-if="upcomingWeeksDisplay.length > 0" class="upcoming-section">
-        <h2 class="section-title">Upcoming</h2>
-        <p class="section-description">Tasks for future weeks</p>
+      <details v-if="upcomingWeeksDisplay.length > 0" class="upcoming-section">
+        <summary>Upcoming</summary>
 
         <div
           v-for="weekGroup in upcomingWeeksDisplay"
@@ -84,26 +119,11 @@
               :priority="false"
               :tasks-in-group="weekGroup.tasks"
               @select="openTask"
-              @complete="completeTask"
+              @complete="toggleCompletion"
             />
           </div>
         </div>
-      </div>
-
-      <!-- Empty State -->
-      <div
-        v-if="
-          focusNowDisplayTasks.length === 0 &&
-          thisWeekDisplayTasks.length === 0 &&
-          upcomingWeeksDisplay.length === 0
-        "
-        class="empty-state"
-      >
-        <p>No tasks for this week. Create some tasks to get started!</p>
-        <router-link to="/all-tasks" class="btn-primary" title="Go to all tasks"
-          >Go to All Tasks</router-link
-        >
-      </div>
+      </details>
     </div>
 
     <!-- Task Edit Drawer -->
@@ -158,9 +178,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { v4 as uuidv4 } from 'uuid'
 import { useTaskStore } from '@/stores/tasks'
 import {
+  calculateSoftDeadline,
   getWeeklyRelevantTasks,
   categorizeTasksByFocus,
   getUpcomingTasksByWeek,
@@ -170,7 +192,7 @@ import {
 } from '@/utils/priority'
 import TaskItemWithContext from '@/components/TaskItemWithContext.vue'
 import TaskForm from '@/components/TaskForm.vue'
-import type { TaskClass } from '@/models/TaskClass'
+import { TaskClass } from '@/models/TaskClass'
 import { useLocalFirstTasks } from '@/composables/useLocalFirstTasks'
 import { useSubtaskManagement } from '@/composables/useSubtaskManagement'
 import { useStableSnapshot } from '@/composables/useStableSnapshot'
@@ -180,6 +202,46 @@ import { ANIMATIONS } from '@/config/animations'
 const store = useTaskStore()
 const taskOperations = ref<ReturnType<typeof useLocalFirstTasks> | null>(null)
 const selectedTask = ref<TaskClass | null>(null)
+const taskName = ref('')
+const capturing = ref(false)
+const captureError = ref('')
+const actionError = ref('')
+const undoAction = ref<{
+  task: TaskClass
+  kind: 'complete' | 'postpone'
+  message: string
+}>()
+let captureDraft: TaskClass | undefined
+
+async function captureTask() {
+  const operations = taskOperations.value
+  const name = taskName.value.trim()
+  if (!name || capturing.value || !operations) return
+
+  capturing.value = true
+  captureError.value = ''
+  try {
+    if (captureDraft) {
+      await operations.updateTask(
+        store.taskMap.get(captureDraft.id) ?? captureDraft,
+      )
+    } else {
+      captureDraft = new TaskClass({
+        id: uuidv4(),
+        name,
+        addedDate: new Date(),
+      })
+      await operations.addTask(captureDraft)
+    }
+    taskName.value = ''
+    captureDraft = undefined
+  } catch {
+    captureError.value =
+      'Could not save this task on this device. Retry to save it.'
+  } finally {
+    capturing.value = false
+  }
+}
 
 const isDrawerOpen = computed(() => selectedTask.value !== null)
 
@@ -208,8 +270,12 @@ const weeklyTasks = computed(() => {
 const { postponedIds, postpone, restore } = usePostponedTasks()
 
 const effectiveCategorized = computed(() => {
-  const activeWeeklyTasks = weeklyTasks.value.filter(t => !postponedIds.value.has(t.id))
-  const postponedTasks = weeklyTasks.value.filter(t => postponedIds.value.has(t.id))
+  const activeWeeklyTasks = weeklyTasks.value.filter(
+    t => !postponedIds.value.has(t.id),
+  )
+  const postponedTasks = weeklyTasks.value.filter(t =>
+    postponedIds.value.has(t.id),
+  )
 
   const { focusNow, thisWeek } = categorizeTasksByFocus(
     activeWeeklyTasks,
@@ -219,33 +285,49 @@ const effectiveCategorized = computed(() => {
 
   return {
     focusNow,
-    thisWeek: [...thisWeek, ...postponedTasks],
+    thisWeek,
+    postponed: postponedTasks,
   }
 })
 
 // Snapshot of { group, index } for every task — one async tick behind live state.
 // Still holds the pre-mutation position when completeTask() runs synchronously
-// after the checkbox mutation in TaskItemWithContext.
+// after toggling completion.
 const taskPositionSnapshot = useStableSnapshot(() => {
-  const map = new Map<string, { group: 'focusNow' | 'thisWeek'; index: number }>()
-  effectiveCategorized.value.focusNow.forEach((t, i) => map.set(t.id, { group: 'focusNow', index: i }))
-  effectiveCategorized.value.thisWeek.forEach((t, i) => map.set(t.id, { group: 'thisWeek', index: i }))
+  const map = new Map<
+    string,
+    { group: 'focusNow' | 'thisWeek'; index: number }
+  >()
+  effectiveCategorized.value.focusNow.forEach((t, i) =>
+    map.set(t.id, { group: 'focusNow', index: i }),
+  )
+  effectiveCategorized.value.thisWeek.forEach((t, i) =>
+    map.set(t.id, { group: 'thisWeek', index: i }),
+  )
   return map
 })
 
 // Pending completions: tasks marked complete but still shown briefly for undo.
 // Stores the task object and its pre-mutation position so it can be merged back
 // into the live display list at the correct location.
-const pendingCompletions = ref(new Map<string, {
-  task: TaskClass
-  group: 'focusNow' | 'thisWeek'
-  index: number
-  timerId: ReturnType<typeof setTimeout>
-}>())
+const pendingCompletions = ref(
+  new Map<
+    string,
+    {
+      task: TaskClass
+      group: 'focusNow' | 'thisWeek'
+      index: number
+      timerId: ReturnType<typeof setTimeout>
+    }
+  >(),
+)
 
 // Merge completing tasks back into a live section list at their original indices.
 // Sort descending so earlier splices don't shift later insertion points.
-function mergeCompleting(live: TaskClass[], group: 'focusNow' | 'thisWeek'): TaskClass[] {
+function mergeCompleting(
+  live: TaskClass[],
+  group: 'focusNow' | 'thisWeek',
+): TaskClass[] {
   const entries = Array.from(pendingCompletions.value.values())
     .filter(e => e.group === group)
     .sort((a, b) => b.index - a.index)
@@ -265,11 +347,6 @@ const focusNowMergedTasks = computed(() =>
 const thisWeekMergedTasks = computed(() =>
   mergeCompleting(effectiveCategorized.value.thisWeek, 'thisWeek'),
 )
-
-const focusNowDisplayTasks = computed(() => {
-  const hidden = getTasksToHideInGroup(focusNowMergedTasks.value, graph.value)
-  return focusNowMergedTasks.value.filter(task => !hidden.has(task.id))
-})
 
 const thisWeekDisplayTasks = computed(() => {
   const hidden = getTasksToHideInGroup(thisWeekMergedTasks.value, graph.value)
@@ -293,6 +370,12 @@ const upcomingWeeksDisplay = computed(() => {
     .filter(group => group.displayTasks.length > 0)
 })
 
+function isCarryover(task: TaskClass): boolean {
+  const { start, end } = getWeekDateRange(-1)
+  const dates = [task.startDate, task.endDate || calculateSoftDeadline(task)]
+  return dates.some(date => date && date >= start && date <= end)
+}
+
 // Format week date range for display
 function formatWeekDateRange(weekNum: number): string {
   const { start, end } = getWeekDateRange(weekNum)
@@ -313,9 +396,15 @@ function openTask(task: TaskClass) {
   selectedTask.value = task
 }
 
+function toggleCompletion(task: TaskClass) {
+  task.completed = !task.completed
+  return completeTask(task)
+}
+
 async function completeTask(task: TaskClass) {
   if (!taskOperations.value) return
 
+  actionError.value = ''
   const isNowComplete = task.completed
 
   if (isNowComplete) {
@@ -328,13 +417,19 @@ async function completeTask(task: TaskClass) {
     // taskPositionSnapshot is one async tick behind, so it still holds the
     // pre-mutation position at this synchronous point in the call stack.
     const pos = taskPositionSnapshot.value.get(task.id)
-      ?? { group: 'thisWeek' as const, index: 0 }
 
-    const timerId = setTimeout(() => {
-      pendingCompletions.value.delete(task.id)
-    }, ANIMATIONS.COMPLETION_FADE_DURATION)
+    if (pos) {
+      const timerId = setTimeout(() => {
+        pendingCompletions.value.delete(task.id)
+      }, ANIMATIONS.COMPLETION_FADE_DURATION)
 
-    pendingCompletions.value.set(task.id, { task, group: pos.group, index: pos.index, timerId })
+      pendingCompletions.value.set(task.id, {
+        task,
+        group: pos.group,
+        index: pos.index,
+        timerId,
+      })
+    }
   } else {
     // User is undoing the completion
     const entry = pendingCompletions.value.get(task.id)
@@ -344,10 +439,23 @@ async function completeTask(task: TaskClass) {
     }
   }
 
+  if (isNowComplete) {
+    undoAction.value = {
+      task,
+      kind: 'complete',
+      message: `Completed: ${task.name}`,
+    }
+  } else if (
+    undoAction.value?.task.id === task.id &&
+    undoAction.value.kind === 'complete'
+  ) {
+    undoAction.value = undefined
+  }
+
   try {
     await taskOperations.value.updateTask(task)
-  } catch (err) {
-    console.error('Failed to update task completion:', err)
+  } catch {
+    actionError.value = 'Could not save the completion change on this device.'
   }
 }
 
@@ -363,11 +471,39 @@ async function saveTask() {
 
 function postponeTask(task: TaskClass) {
   postpone(task.id)
+  undoAction.value = {
+    task,
+    kind: 'postpone',
+    message: `Postponed: ${task.name}`,
+  }
 }
 
 function restoreTask(task: TaskClass) {
   restore(task.id)
+  if (
+    undoAction.value?.task.id === task.id &&
+    undoAction.value.kind === 'postpone'
+  ) {
+    undoAction.value = undefined
+  }
 }
+
+async function undoLastAction() {
+  const action = undoAction.value
+  if (!action) return
+  undoAction.value = undefined
+  if (action.kind === 'postpone') {
+    restoreTask(action.task)
+  } else {
+    const task = store.taskMap.get(action.task.id)
+    if (task?.completed) await toggleCompletion(task)
+  }
+}
+
+onUnmounted(() => {
+  for (const completion of pendingCompletions.value.values())
+    clearTimeout(completion.timerId)
+})
 
 function closeDrawer() {
   selectedTask.value = null
@@ -380,40 +516,76 @@ function closeDrawer() {
 }
 
 .app-container {
-  max-width: 1200px;
+  max-width: 760px;
   margin: 0 auto;
   padding: 0 1rem;
+}
+
+.planner-header {
+  margin-bottom: 1rem;
 }
 
 .view-title {
   font-size: 2rem;
   font-weight: 700;
-  margin-bottom: 2rem;
   color: var(--color-text-primary);
 }
 
-.focus-section {
-  margin-bottom: 3rem;
-  padding: 1.5rem;
-  background: var(--color-priority-bg);
-  border-left: 4px solid var(--color-priority-border);
-  border-radius: 8px;
+.quick-capture,
+.action-feedback {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 1rem;
 }
 
-.week-section {
-  margin-bottom: 3rem;
-  padding: 1.5rem;
+.quick-capture input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-medium);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.action-feedback {
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
   background: var(--color-surface-alt);
-  border-left: 4px solid var(--color-postponed-badge);
+  border-radius: 6px;
+}
+
+.undo-action {
+  text-decoration: underline;
+}
+
+.focus-section,
+.week-section,
+.postponed-section,
+.upcoming-section {
+  margin-bottom: 1.25rem;
+}
+
+.focus-section {
+  padding: 1rem;
+  background: var(--color-surface-alt);
   border-radius: 8px;
 }
 
+.postponed-section,
 .upcoming-section {
-  margin-bottom: 3rem;
-  padding: 1.5rem;
-  background: var(--color-inprogress-bg);
-  border-left: 4px solid var(--color-inprogress-accent);
-  border-radius: 8px;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--color-border-medium);
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+details[open] > summary {
+  margin-bottom: 0.75rem;
 }
 
 .week-group {
@@ -437,7 +609,7 @@ function closeDrawer() {
   font-size: 0.85rem;
   font-weight: 400;
   color: var(--color-text-muted);
-  margin-left: 0.5rem;
+  margin-inline-start: 0.5rem;
 }
 
 .section-title {
@@ -549,17 +721,6 @@ function closeDrawer() {
   }
 }
 
-.empty-state {
-  text-align: center;
-  padding: 3rem;
-  color: var(--color-text-secondary);
-}
-
-.empty-state p {
-  margin-bottom: 1rem;
-  font-size: 1.1rem;
-}
-
 .btn-primary {
   display: inline-block;
   padding: 0.5rem 1rem;
@@ -570,7 +731,11 @@ function closeDrawer() {
   transition: background 0.2s;
 }
 
-.btn-primary:hover {
+.btn-primary:disabled {
+  opacity: 0.6;
+}
+
+.btn-primary:hover:not(:disabled) {
   background: var(--color-accent-dark);
 }
 </style>

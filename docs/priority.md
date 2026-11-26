@@ -39,11 +39,13 @@ Completed and Ignored tasks are excluded.
 
 If nothing qualifies for Focus Now, the top-scored This Week task is promoted so the section is never empty when work exists.
 
-Postponed tasks (see `usePostponedTasks`) are filtered out of the active pool before categorization and appended to "This Week".
+Postponed tasks (see `usePostponedTasks`) are filtered out of the active pool before categorization and shown in a collapsed **Postponed** section.
 
 ## Subtask display deduplication
 
 `getTasksToHideInGroup(tasks, graph)` — when both a parent and one of its children appear in the same section, the child is hidden (it will be shown inline under the parent by `TaskItemWithContext`).
+
+In Focus Now, tasks appear as individual rows with parent context so each subtask can be acted on directly. The weekly view labels tasks whose start date, deadline, or estimated target fell in the preceding week as **Carried over**. This label leaves scoring unchanged. Explicit overdue deadlines retain the overdue highlight.
 
 ## Upcoming weeks
 
