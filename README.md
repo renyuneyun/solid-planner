@@ -4,21 +4,17 @@
 [![GitHub Pages](https://img.shields.io/badge/Deployment-GitHub%20Pages-black?logo=github)](https://renyuneyun.github.io/solid-planner/)
 [![GitHub](https://img.shields.io/badge/GitHub-repo-blue?logo=github)](https://github.com/renyuneyun/solid-planner)
 
-SoLiD Planner is a weekly planning app that stores your data in your own [Solid Pod](https://solidproject.org/).
-
-Rather than listing every task at once, it focuses on what matters this week — automatically estimating priorities so you don't have to manually assign them. Tasks can have subtasks and dependencies, and leftovers from previous weeks are carried forward gracefully.
-
-Data is stored as RDF and synced to your Solid Pod, with a local IndexedDB cache for fast, offline-capable access.
-
-> This app uses AI-assiated coding / Vibe Coding heavily. I intend to do as much as possible for ensuring things work as expected, but will still likely miss something. Continuous improvements are always being made.
+SoLiD Planner is a local-first task app for weekly planning. Open **Weekly Planner** to see what to focus on next, or **All Tasks** to manage your full list. You can use it without an account and connect your own [Solid Pod](https://solidproject.org/) to sync across devices.
 
 ## Features
 
-- **Weekly planning view** — see only the tasks relevant to this week, sorted by estimated priority
-- **Automatic priority calculation** — no need to manually rank tasks; the app estimates urgency from deadlines and context
-- **Subtasks and dependencies** — model complex work with proper hierarchy and ordering
-- **Local-first with Solid sync** — changes are saved instantly to IndexedDB, then synced to your Solid Pod in the background
-- **Tombstone-based deletion** — canceled tasks are soft-deleted for traceability
+- **Focus Now and This Week** organize tasks using start dates, explicit deadlines, and estimated targets. Open **Upcoming** to see scheduled work in the next four weeks.
+- **Quick capture** saves a task by title directly from Weekly Planner. Use task details to add dates, notes, and subtasks.
+- **Postpone and Undo** let you set aside a focus task temporarily or reverse your latest completion or postponement. Find postponed tasks in their own section.
+- **Subtasks and carryover** keep parent context visible on focused subtasks and flag work with timing from the preceding week.
+- **Local storage and optional Solid sync** keep tasks in IndexedDB on this device. When signed in, the app syncs task data as RDF with your Pod in the background.
+
+> This early-stage project makes extensive use of AI-assisted development.
 
 ## Tech Stack
 
@@ -67,4 +63,7 @@ npm run type-check     # TypeScript check only (no emit)
 ## Project Docs
 
 - [`Design.md`](Design.md) — architecture, goals, and future plans
-- [`TODO.md`](TODO.md) — current backlog and roadmap
+- [`TODO.md`](TODO.md) — backlog and roadmap
+- [`docs/development.md`](docs/development.md) — development, deployment, and browser checks
+- [`docs/priority.md`](docs/priority.md) — weekly relevance and priority rules
+- [`docs/sync.md`](docs/sync.md) — local storage and Solid sync
