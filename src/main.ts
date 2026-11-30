@@ -2,24 +2,26 @@ import './assets/main.css'
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { useSessionStore } from 'solid-helper-vue'
 import PrimeVue from 'primevue/config'
 import Aura from '@primevue/themes/aura'
-import Dialog from 'primevue/dialog'
 import DialogService from 'primevue/dialogservice'
-import ConfirmDialog from 'primevue/confirmdialog'
 import ConfirmationService from 'primevue/confirmationservice'
-import Toast from 'primevue/toast'
 import ToastService from 'primevue/toastservice'
 import Tooltip from 'primevue/tooltip'
 import 'primeicons/primeicons.css'
 
 import App from './App.vue'
-import router from './router'
+import { createAppRouter } from './router'
+import {
+  initializeSolidSession,
+  isSolidCallback,
+} from './solid/session-navigation'
 
 const app = createApp(App)
 
-app.use(createPinia())
-app.use(router)
+const pinia = createPinia()
+app.use(pinia)
 
 app.use(PrimeVue, {
   theme: {
@@ -31,4 +33,20 @@ app.use(ToastService)
 app.use(ConfirmationService)
 app.directive('tooltip', Tooltip)
 
-app.mount('#app')
+async function startApp() {
+  const url = new URL(window.location.href)
+  const sessionReady = initializeSolidSession(
+    useSessionStore(pinia),
+    url,
+  ).catch(error => {
+    console.error('Failed to initialize Solid session:', error)
+  })
+  if (isSolidCallback(url)) {
+    await sessionReady
+  }
+
+  app.use(createAppRouter())
+  app.mount('#app')
+}
+
+void startApp()
