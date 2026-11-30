@@ -21,6 +21,12 @@ a,
   }
 }
 
+@media (max-width: 768px) {
+  #app {
+    padding: 0;
+  }
+}
+
 @media (min-width: 1024px) {
   body {
     place-items: center;

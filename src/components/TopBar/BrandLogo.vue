@@ -1,7 +1,7 @@
 <template>
   <div class="brand">
-    <RouterLink to="/" class="brand-link">
-      <i class="pi pi-calendar" style="font-size: 1.5rem; margin-right: 0.5rem;"></i>
+    <RouterLink to="/" class="brand-link" aria-label="Solid Planner home">
+      <i class="pi pi-calendar" aria-hidden="true"></i>
       <span class="brand-text">Solid Planner</span>
     </RouterLink>
   </div>
@@ -21,23 +21,27 @@ import { RouterLink } from 'vue-router'
   display: flex;
   align-items: center;
   text-decoration: none;
-  color: #495057;
+  gap: 0.5rem;
+  color: var(--color-text-primary);
   font-weight: 600;
   font-size: 1.25rem;
   transition: color 0.2s;
 }
 
 .brand-link:hover {
-  color: #007bff;
+  color: var(--color-accent);
+}
+
+.brand-link i {
+  font-size: 1.25rem;
 }
 
 .brand-text {
-  font-size: 1.25rem;
+  font-size: 1.05rem;
   font-weight: 600;
 }
 
-/* Responsive design */
-@media (max-width: 768px) {
+@media (max-width: 380px) {
   .brand-text {
     display: none;
   }

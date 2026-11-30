@@ -1,12 +1,12 @@
 <template>
-  <nav class="navigation">
+  <nav class="navigation" aria-label="Main navigation">
     <RouterLink
       v-for="item in navigationItems"
       :key="item.name"
       :to="item.path"
       class="nav-link"
     >
-      <i :class="item.icon"></i>
+      <i :class="item.icon" aria-hidden="true"></i>
       <span>{{ item.name }}</span>
     </RouterLink>
   </nav>
@@ -25,18 +25,18 @@ const navigationItems: NavigationItem[] = [
   {
     name: 'Weekly Planner',
     path: '/',
-    icon: 'pi pi-calendar'
+    icon: 'pi pi-calendar',
   },
   {
     name: 'All Tasks',
     path: '/all-tasks',
-    icon: 'pi pi-list'
+    icon: 'pi pi-list',
   },
   {
     name: 'About',
     path: '/about',
-    icon: 'pi pi-info-circle'
-  }
+    icon: 'pi pi-info-circle',
+  },
 ]
 </script>
 
@@ -53,25 +53,43 @@ const navigationItems: NavigationItem[] = [
   gap: 0.5rem;
   padding: 0.5rem 1rem;
   text-decoration: none;
-  color: #6c757d;
-  border-radius: 4px;
+  color: var(--color-text-secondary);
+  border-radius: 7px;
   transition: all 0.2s;
 }
 
 .nav-link:hover {
-  color: #007bff;
-  background-color: #f8f9fa;
+  color: var(--color-text-primary);
+  background-color: var(--color-surface-alt);
 }
 
 .nav-link.router-link-active {
-  color: #007bff;
-  background-color: #e3f2fd;
+  color: var(--color-text-primary);
+  background-color: color-mix(
+    in srgb,
+    var(--color-accent) 13%,
+    var(--color-surface)
+  );
 }
 
-/* Responsive design */
+.nav-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 @media (max-width: 768px) {
   .navigation {
-    display: none;
+    display: grid;
+    grid-template-columns: 1.35fr 1fr 0.8fr;
+    gap: 0.25rem;
+  }
+
+  .nav-link {
+    justify-content: center;
+    gap: 0.35rem;
+    min-height: 44px;
+    padding: 0.3rem 0.25rem;
+    font-size: 0.8rem;
   }
 }
 </style>

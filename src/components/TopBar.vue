@@ -2,7 +2,7 @@
   <div class="top-bar">
     <div class="top-bar-content">
       <BrandLogo />
-      <Navigation />
+      <Navigation class="top-bar-nav" />
       <div class="top-bar-right">
         <SyncStatus
           v-if="syncStatusData && syncStatusData.isAuthenticated"
@@ -56,7 +56,7 @@ async function handleManualSync() {
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
   position: sticky;
   top: 0;
-  z-index: 1000;
+  z-index: 20;
 }
 
 .top-bar-content {
@@ -78,7 +78,17 @@ async function handleManualSync() {
 /* Responsive design */
 @media (max-width: 768px) {
   .top-bar-content {
-    padding: 0 0.5rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.5rem;
+    height: auto;
+    padding: 0.5rem 1rem;
+  }
+
+  .top-bar-nav {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin-top: 0.25rem;
   }
 
   .top-bar-right {
