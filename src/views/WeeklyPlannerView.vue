@@ -19,7 +19,14 @@
       </form>
       <p v-if="captureError" role="alert">{{ captureError }}</p>
       <div v-if="undoAction" class="action-feedback">
-        <span role="status">{{ undoAction.message }}</span>
+        <span
+          class="feedback-icon pi"
+          :class="undoAction.kind === 'complete' ? 'pi-check' : 'pi-clock'"
+          aria-hidden="true"
+        />
+        <span class="feedback-message" role="status">{{
+          undoAction.message
+        }}</span>
         <button class="undo-action" type="button" @click="undoLastAction">
           Undo
         </button>
@@ -512,7 +519,7 @@ function closeDrawer() {
 
 <style scoped>
 .weekly-planner-view {
-  padding: 2rem 0;
+  padding: clamp(1.5rem, 4vw, 3rem) 0;
 }
 
 .app-container {
@@ -522,55 +529,114 @@ function closeDrawer() {
 }
 
 .planner-header {
-  margin-bottom: 1rem;
+  margin-bottom: 1.25rem;
 }
 
 .view-title {
-  font-size: 2rem;
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
   color: var(--color-text-primary);
 }
 
-.quick-capture,
-.action-feedback {
+.quick-capture {
   display: flex;
   gap: 0.75rem;
   align-items: center;
-  margin-bottom: 1rem;
+  margin-bottom: 1.75rem;
 }
 
 .quick-capture input {
   flex: 1;
   min-width: 0;
   padding: 0.55rem 0.75rem;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-medium);
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-light);
   background: var(--color-surface);
   color: var(--color-text-primary);
 }
 
 .action-feedback {
-  justify-content: space-between;
-  padding: 0.5rem 0.75rem;
-  background: var(--color-surface-alt);
-  border-radius: 6px;
+  --feedback-accent: var(--p-primary-color, var(--color-accent-dark));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+  margin: -0.75rem 0 1.5rem;
+  padding: 0.5rem 0.65rem 0.5rem 0.75rem;
+  background: color-mix(
+    in srgb,
+    var(--feedback-accent) 6%,
+    var(--color-surface)
+  );
+  border: 1px solid
+    color-mix(in srgb, var(--feedback-accent) 23%, var(--color-border-light));
+  border-radius: 10px;
+  color: var(--color-text-primary);
+}
+
+.feedback-icon {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: color-mix(
+    in srgb,
+    var(--feedback-accent) 14%,
+    var(--color-surface)
+  );
+  font-size: 0.9rem;
+}
+
+.feedback-message {
+  font-size: 0.9rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .undo-action {
-  text-decoration: underline;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 1px solid var(--color-border-light);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 0.875rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.undo-action:hover {
+  border-color: var(--feedback-accent);
+  background: var(--color-surface-alt);
+}
+
+.quick-capture :focus-visible,
+.undo-action:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .focus-section,
 .week-section,
 .postponed-section,
 .upcoming-section {
-  margin-bottom: 1.25rem;
+  margin-bottom: 1.5rem;
 }
 
-.focus-section {
-  padding: 1rem;
-  background: var(--color-surface-alt);
-  border-radius: 8px;
+.focus-section .section-title::before {
+  content: '';
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-inline-end: 0.5rem;
+  border-radius: 50%;
+  background: var(--color-priority-border);
+  vertical-align: 0.13em;
 }
 
 .postponed-section,
@@ -612,8 +678,13 @@ details[open] > summary {
   margin-inline-start: 0.5rem;
 }
 
+.planner-header .week-dates {
+  margin: 0.45rem 0 0;
+  color: var(--color-text-secondary);
+}
+
 .section-title {
-  font-size: 1.5rem;
+  font-size: 1.2rem;
   font-weight: 600;
   margin-bottom: 0.5rem;
   color: var(--color-text-primary);
@@ -723,11 +794,14 @@ details[open] > summary {
 
 .btn-primary {
   display: inline-block;
+  min-height: 44px;
+  white-space: nowrap;
+  font-weight: 600;
   padding: 0.5rem 1rem;
   background: var(--color-accent);
   color: white;
   text-decoration: none;
-  border-radius: 4px;
+  border-radius: 8px;
   transition: background 0.2s;
 }
 

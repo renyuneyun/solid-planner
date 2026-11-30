@@ -275,7 +275,7 @@ function selectTask() {
 
 <style scoped>
 .task-item-with-context {
-  margin-bottom: 0.5rem;
+  min-width: 0;
 }
 
 .parent-context {
@@ -341,7 +341,9 @@ function selectTask() {
 }
 
 .task-name {
-  flex: 1;
+  flex: 1 1 9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 1rem;
   font-weight: 500;
   color: var(--color-text-primary);
@@ -422,7 +424,8 @@ function selectTask() {
 .task-meta {
   margin-left: 2rem;
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
   font-size: 0.85rem;
   color: var(--color-text-secondary);
 }
@@ -430,6 +433,7 @@ function selectTask() {
 .deadline,
 .start-date {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
 }
