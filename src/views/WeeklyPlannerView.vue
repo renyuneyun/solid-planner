@@ -6,9 +6,9 @@
         <p class="week-dates">{{ formatWeekDateRange(0) }}</p>
       </header>
       <form class="quick-capture" @submit.prevent="captureTask">
-        <label class="sr-only" for="weekly-task-name">Task title</label>
         <input
           id="weekly-task-name"
+          aria-label="Task title"
           v-model="taskName"
           placeholder="Add a task…"
           :readonly="capturing || Boolean(captureError)"

@@ -73,7 +73,9 @@ Scripts (from `package.json`):
 
 Use the **playwright** / **playwright-proxy** MCP servers when you need a browser. Point them at
 the dev server (`npm run dev`, typically `http://localhost:5173/solid-planner/`) or a `preview`
-build. Do not install or launch a browser, Playwright, or CDP yourself.
+build. Do not install or launch a browser, Playwright, or CDP yourself. When using Playwright
+MCP over HTTP, retain the session ID and close the browser and session when the checks end,
+including after failures. An abandoned session can keep the browser profile locked.
 
 ## Environment
 
