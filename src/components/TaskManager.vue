@@ -20,7 +20,20 @@
 
     <div class="task-manager-content">
       <div class="task-list" :class="{ 'with-detail': isDrawerOpen }">
-        <template v-if="tasks.length">
+        <div class="status-filter">
+          <label for="task-status-filter">Status</label>
+          <select id="task-status-filter" v-model="statusFilter">
+            <option value="all">All statuses</option>
+            <option
+              v-for="{ value, label } in statusFilterOptions"
+              :key="value"
+              :value="value"
+            >
+              {{ label }}
+            </option>
+          </select>
+        </div>
+        <template v-if="visibleTasks.length">
           <div class="task-list-header">
             <span class="name-column">Name</span>
             <span class="status-column">Status</span>
@@ -28,13 +41,14 @@
             <span class="actions-column">Actions</span>
           </div>
           <draggable
+            v-if="!isFiltering"
             v-model="tasks"
             group="tasks"
             item-key="id"
             handle=".task-drag-handle"
             @end="onDragEnd"
             ghost-class="ghost-task"
-            class="task-draggable"
+            class="task-list-rows"
           >
             <template #item="{ element }">
               <task-item
@@ -48,10 +62,24 @@
               />
             </template>
           </draggable>
+          <div v-else class="task-list-rows">
+            <task-item
+              v-for="task in visibleTasks"
+              :key="task.id"
+              :task="task"
+              :level="0"
+              :expanded="false"
+              :expanded-tasks="expandedTaskIds"
+              flat
+              @select="selectTask"
+              @delete="deleteTask"
+            />
+          </div>
         </template>
         <div v-else class="no-tasks">
           <i class="pi pi-check-circle"></i>
-          <p>No tasks currently. Click the "+" above to add a task</p>
+          <p v-if="isFiltering">No tasks match this status.</p>
+          <p v-else>No tasks currently. Click the "+" above to add a task</p>
         </div>
       </div>
     </div>
@@ -145,6 +173,11 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useConfirm } from 'primevue/useconfirm'
 import { v4 as uuidv4 } from 'uuid'
+import {
+  getTaskStatusOption,
+  notStartedStatus,
+  taskStatusOptions,
+} from '@/config/task-status'
 import { TaskClass, Status } from '@/models/TaskClass'
 import draggable from 'vuedraggable'
 import TaskItem from './TaskItem.vue'
@@ -194,6 +227,17 @@ const tasks = computed(() => {
   const rootIds = taskStore.graph.getRootIds()
   return buildTaskHierarchy(rootIds, taskStore)
 })
+
+const statusFilterOptions = [notStartedStatus, ...taskStatusOptions]
+const statusFilter = ref<Status | typeof notStartedStatus.value | 'all'>('all')
+const isFiltering = computed(() => statusFilter.value !== 'all')
+const visibleTasks = computed(() =>
+  isFiltering.value
+    ? taskStore.tasks.filter(
+        task => getTaskStatusOption(task.status).value === statusFilter.value,
+      )
+    : tasks.value,
+)
 
 // List of expanded task IDs
 const expandedTaskIds = ref<Set<string>>(new Set())
@@ -292,7 +336,10 @@ async function createNewTask() {
 
 // Select task to show details
 function selectTask(task: TaskClass) {
-  selectedTask.value = task
+  // Filtered rows reference the store directly, so edit a draft until Save.
+  selectedTask.value = isFiltering.value
+    ? (Object.assign(Object.create(TaskClass.prototype), task) as TaskClass)
+    : task
   drawerMode.value = 'edit'
 }
 
@@ -472,7 +519,29 @@ function updateTaskRelationships() {
   width: calc(100% - 500px);
 }
 
-.task-draggable {
+.status-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  color: var(--color-text-primary);
+}
+
+.status-filter select {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--color-border-light);
+  border-radius: 6px;
+  background-color: var(--color-surface);
+  color: inherit;
+  color-scheme: light dark;
+}
+
+.status-filter select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.task-list-rows {
   max-height: calc(100vh - 200px);
   overflow-y: auto;
 }

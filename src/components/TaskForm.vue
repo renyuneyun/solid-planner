@@ -21,7 +21,7 @@
       <Dropdown
         id="taskStatus"
         v-model="taskModel.status"
-        :options="statusOptions"
+        :options="taskStatusOptions"
         optionLabel="label"
         optionValue="value"
         class="w-full"
@@ -142,6 +142,7 @@ import { Status, TaskClass } from '@/models/TaskClass'
 import { computed, ref, watchEffect } from 'vue'
 import { useTaskStore } from '@/stores/tasks'
 import { getChildTasks } from '@/models/task-operations'
+import { taskStatusOptions } from '@/config/task-status'
 
 // Define component properties
 const props = defineProps<{
@@ -158,13 +159,6 @@ const emit = defineEmits<{
 }>()
 
 const taskStore = useTaskStore()
-
-// Status options
-const statusOptions = [
-  { label: 'In Progress', value: Status.IN_PROGRESS },
-  { label: 'Completed', value: Status.COMPLETED },
-  { label: 'Ignored', value: Status.IGNORED },
-]
 
 // Use computed property for two-way binding
 const taskModel = computed({

@@ -10,6 +10,7 @@ SoLiD Planner is a local-first task app for weekly planning. Open **Weekly Plann
 
 - **Focus Now and This Week** organize tasks using start dates, explicit deadlines, and estimated targets. Open **Upcoming** to see scheduled work in the next four weeks.
 - **Quick capture** saves a task by title directly from Weekly Planner. Use task details to add dates, notes, and subtasks.
+- **Status filtering** in All Tasks shows matching tasks and subtasks. Select **All statuses** to return to the task tree.
 - **Postpone and Undo** let you set aside a focus task temporarily or reverse your latest completion or postponement. Find postponed tasks in their own section.
 - **Subtasks and carryover** keep parent context visible on focused subtasks and flag work with timing from the preceding week.
 - **Local storage and optional Solid sync** keep tasks in IndexedDB on this device. When signed in, the app syncs task data as RDF with your Pod in the background.

@@ -9,24 +9,26 @@
     :style="{ marginLeft: `${level * 20}px` }"
   >
     <div class="task-item-content" @click="$emit('select', task)">
-      <div class="task-drag-handle">
-        <i class="pi pi-bars"></i>
-      </div>
+      <template v-if="!flat">
+        <div class="task-drag-handle">
+          <i class="pi pi-bars"></i>
+        </div>
 
-      <div class="task-expand" v-if="hasSubtasks" @click.stop="toggleExpand">
-        <i
-          :class="isExpanded ? 'pi pi-chevron-down' : 'pi pi-chevron-right'"
-        ></i>
-      </div>
-      <div class="task-expand" v-else>
-        <i class="pi pi-circle-fill"></i>
-      </div>
+        <div class="task-expand" v-if="hasSubtasks" @click.stop="toggleExpand">
+          <i
+            :class="isExpanded ? 'pi pi-chevron-down' : 'pi pi-chevron-right'"
+          ></i>
+        </div>
+        <div class="task-expand" v-else>
+          <i class="pi pi-circle-fill"></i>
+        </div>
+      </template>
 
       <div class="task-name">{{ task.name }}</div>
 
       <div class="task-status">
         <Tag
-          :value="getStatusLabel(task.status)"
+          :value="getTaskStatusOption(task.status).label"
           :severity="getStatusSeverity(task.status)"
         />
       </div>
@@ -47,7 +49,7 @@
 
     <!-- Recursively render subtasks -->
     <draggable
-      v-if="hasSubtasks && isExpanded"
+      v-if="!flat && hasSubtasks && isExpanded"
       v-model="childTasks"
       group="tasks"
       item-key="id"
@@ -72,6 +74,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { getTaskStatusOption } from '@/config/task-status'
 import { TaskClass, Status } from '@/models/TaskClass'
 import { useTaskStore } from '@/stores/tasks'
 import { getChildTasks } from '@/models/task-operations'
@@ -86,6 +89,7 @@ const props = defineProps<{
   level: number
   expanded: boolean
   expandedTasks: Set<string>
+  flat?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -123,22 +127,8 @@ function toggleExpand(event: Event) {
 function formatDate(date: Date): string {
   try {
     return format(new Date(date), 'yyyy-MM-dd')
-  } catch (e) {
+  } catch {
     return '-'
-  }
-}
-
-// Get status corresponding label
-function getStatusLabel(status?: Status): string {
-  switch (status) {
-    case Status.IN_PROGRESS:
-      return 'In Progress'
-    case Status.COMPLETED:
-      return 'Completed'
-    case Status.IGNORED:
-      return 'Ignored'
-    default:
-      return 'Not Started'
   }
 }
 
