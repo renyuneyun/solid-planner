@@ -52,6 +52,7 @@ import { ref, computed } from 'vue'
 import { useSessionStore } from 'solid-helper-vue'
 import { useToast } from 'primevue/usetoast'
 import { AUTH_CONFIG } from '@/solid/config'
+import { rememberLoginReturn } from '@/solid/session-navigation'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import Dropdown from 'primevue/dropdown'
@@ -61,12 +62,8 @@ interface Props {
   visible: boolean
 }
 
-interface Emits {
-  (e: 'update:visible', value: boolean): void
-}
-
 const props = defineProps<Props>()
-const emit = defineEmits<Emits>()
+const emit = defineEmits<{ 'update:visible': [boolean] }>()
 
 const sessionStore = useSessionStore()
 const toast = useToast()
@@ -121,23 +118,21 @@ const handleLogin = async () => {
 
     // Use static Client ID Document when available (non-localhost deployments).
     // Fall back to dynamic registration via clientName on localhost.
+    const returnUrl = window.location.href
     await sessionStore.session?.login({
       oidcIssuer,
       redirectUrl: AUTH_CONFIG.redirectUrl,
+      handleRedirect(providerUrl) {
+        rememberLoginReturn(returnUrl)
+        window.location.assign(providerUrl)
+      },
       ...(AUTH_CONFIG.clientIdDocumentUrl
         ? { clientId: AUTH_CONFIG.clientIdDocumentUrl }
         : { clientName: AUTH_CONFIG.clientName }),
     })
-
-    isVisible.value = false
-    toast.add({
-      severity: 'success',
-      summary: 'Login Successful',
-      detail: 'You have been logged in successfully',
-      life: 3000,
-    })
-  } catch (e: any) {
-    error.value = `Login failed: ${e.message || 'Unknown error'}`
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : 'Unknown error'
+    error.value = `Login failed: ${message}`
     toast.add({
       severity: 'error',
       summary: 'Login Failed',

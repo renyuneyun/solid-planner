@@ -104,7 +104,9 @@ useLocalFirstTasks          ← views always use this
 
 `src/solid/config.ts` builds the auth config at runtime. On localhost, dynamic OIDC registration is used (IDPs cannot reach localhost). On production, a static Client ID Document at `public/clientid.json` is referenced. `scripts/generate-clientid.sh` bakes the correct redirect URL into that file for each deployment target.
 
-Identity providers are configured in `AUTH_CONFIG.identityProviders`; `solid-helper-vue` handles session lifecycle.
+Identity providers are configured in `AUTH_CONFIG.identityProviders`. The app initializes the `solid-helper-vue` session store in `src/main.ts`. Manual sign-in and automatic session restore use the registered app entry URL as the callback.
+
+`src/solid/session-navigation.ts` keeps the full originating URL in per-tab session storage while authentication is in progress. The callback is handled before Vue Router starts. It replaces the callback history entry with the originating URL, including any query and fragment, or the app entry URL if there is no usable destination.
 
 ---
 

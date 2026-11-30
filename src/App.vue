@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { SessionProvider } from 'solid-helper-vue'
 import { DynamicDialog } from 'primevue'
 import TopBar from '@/components/TopBar.vue'
 import Toast from 'primevue/toast'
@@ -15,16 +14,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <SessionProvider>
-    <div class="app-layout">
-      <TopBar />
-      <main class="main-content">
-        <RouterView />
-      </main>
-      <DynamicDialog />
-      <Toast />
-    </div>
-  </SessionProvider>
+  <div class="app-layout">
+    <TopBar />
+    <main class="main-content">
+      <RouterView />
+    </main>
+    <DynamicDialog />
+    <Toast />
+  </div>
 </template>
 
 <style scoped>
