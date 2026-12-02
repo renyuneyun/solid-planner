@@ -21,7 +21,7 @@ SoLiD Planner is a local-first task app for weekly planning. Open **Weekly Plann
 
 - **Framework:** Vue 3, Vue Router, Pinia — TypeScript throughout
 - **UI:** PrimeVue 4, Tailwind CSS 4
-- **Data / Solid:** Soukai + soukai-solid (RDF ORM), @inrupt/solid-client
+- **Data / Solid:** IndexedDB via `idb`, Soukai + soukai-solid (RDF ORM), @inrupt/solid-client
 - **Build:** Vite 5
 - **Tests:** Vitest
 
@@ -66,5 +66,8 @@ npm run type-check     # TypeScript check only (no emit)
 - [`Design.md`](Design.md) — architecture, goals, and future plans
 - [`TODO.md`](TODO.md) — backlog and roadmap
 - [`docs/development.md`](docs/development.md) — development, deployment, and browser checks
+- [`docs/architecture.md`](docs/architecture.md) — data model, storage layers, composables, and authentication
+- [`docs/api.md`](docs/api.md) — store, graph, and composable reference
 - [`docs/priority.md`](docs/priority.md) — weekly relevance and priority rules
 - [`docs/sync.md`](docs/sync.md) — local storage and Solid sync
+- [`docs/rdf-vocab.md`](docs/rdf-vocab.md) — RDF predicates and Solid Pod storage location
