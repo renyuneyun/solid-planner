@@ -233,6 +233,41 @@ describe('IndexedDBTaskStorage', () => {
     })
   })
 
+  it('writes the whole task batch through one read-write transaction', async () => {
+    await storage.saveTasks([
+      { url: 'temp:first', title: 'First task' },
+      { url: 'temp:second', title: 'Second task' },
+    ])
+
+    expect(mockDb.transaction.mock.calls).toEqual([['tasks', 'readwrite']])
+    expect(transactionStore.put.mock.calls).toEqual([
+      [expect.objectContaining({ url: 'temp:first', syncStatus: 'pending' })],
+      [expect.objectContaining({ url: 'temp:second', syncStatus: 'pending' })],
+    ])
+  })
+
+  it('creates a fresh tombstone revision in the same transaction as its read', async () => {
+    const task = {
+      url: 'https://example.com/task1',
+      title: 'Task',
+      lastModified: '2026-01-01T10:00:00.000Z',
+      revision: 'previous-revision',
+      syncStatus: 'pending',
+    }
+    transactionStore.get.mockResolvedValue(task)
+
+    await storage.markAsDeleted(task.url)
+
+    expect(mockDb.transaction.mock.calls).toEqual([['tasks', 'readwrite']])
+    expect(transactionStore.put).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: task.url,
+        syncStatus: 'deleted',
+        revision: expect.not.stringMatching(task.revision),
+      }),
+    )
+  })
+
   it('preserves a local edit when a remote pull started from an older version', async () => {
     const snapshot = {
       url: 'https://example.com/task1',

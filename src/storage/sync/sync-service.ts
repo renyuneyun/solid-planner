@@ -4,12 +4,14 @@ import type {
   StoredTask,
 } from '../local/indexeddb-storage'
 import Task from '../soukai/Task.model'
+import { isSolidFetchError } from '../soukai/rate-limit-fetch'
 import { TaskClass, Status } from '@/models/TaskClass'
 
 /**
  * Interface for remote task service (duck typing for flexibility)
  */
 interface RemoteTaskService {
+  createTask?(): Task
   getTaskContainerUrl(): string
   fetchTasks(): Promise<Task[]>
   deleteTask(taskUrl: string): Promise<void>
@@ -37,7 +39,6 @@ export class SyncService {
   private lastError: Error | null = null
   private syncInterval: number | null = null
   private listeners: Set<(status: SyncStatus) => void> = new Set()
-  private writeLock: Promise<void> = Promise.resolve()
   private syncPromise: Promise<void> | null = null
   private syncRequested = false
   private remappedUrls = new Map<string, string>()
@@ -89,31 +90,19 @@ export class SyncService {
   }
 
   /**
-   * Serialize remote-mutating operations so a single client never issues
-   * overlapping writes to the Solid Pod (which corrupts documents via Soukai's
-   * non-atomic read→DELETE DATA→INSERT DATA update).
-   *
-   * Returns a release function that must be called (from a `finally` block)
-   * once the operations are done.
-   */
-  private async acquireWriteLock(): Promise<() => void> {
-    const previous = this.writeLock
-    let release!: () => void
-    this.writeLock = new Promise<void>(resolve => {
-      release = resolve
-    })
-
-    await previous
-
-    return release
-  }
-
-  /**
    * Save task locally (optimistic update)
    * Converts reactive proxy values to plain values for IndexedDB
    */
   async saveLocal(task: TaskClass): Promise<void> {
-    await this.localStore.saveTask({
+    await this.localStore.saveTask(this.toLocalTask(task))
+  }
+
+  async saveLocalTasks(tasks: TaskClass[]): Promise<void> {
+    await this.localStore.saveTasks(tasks.map(task => this.toLocalTask(task)))
+  }
+
+  private toLocalTask(task: TaskClass) {
+    return {
       url: this.resolveTaskUrl(task.fullId || `temp:${task.id}`),
       title: task.name,
       description: task.description,
@@ -124,7 +113,7 @@ export class SyncService {
       // Convert array to plain array to avoid proxy cloning issues
       subTaskUrls: task.childIds.length > 0 ? [...task.childIds] : undefined,
       parentTaskUrl: task.parentId,
-    })
+    }
   }
 
   /**
@@ -178,15 +167,14 @@ export class SyncService {
   private async runRequestedSyncs(): Promise<void> {
     try {
       while (this.syncRequested && this.remoteService) {
+        const remoteService = this.remoteService
         this.syncRequested = false
         this.lastError = null
-        const release = await this.acquireWriteLock()
         try {
-          if (this.remoteService) await this.syncOnce(this.remoteService)
+          await this.syncOnce(remoteService)
         } catch (err) {
-          if (!this.syncRequested) throw err
-        } finally {
-          release()
+          if (!this.syncRequested && this.remoteService === remoteService)
+            throw err
         }
       }
     } catch (err) {
@@ -208,10 +196,14 @@ export class SyncService {
     const remoteTaskMap = new Map(remoteTasks.map(t => [t.url!, t]))
 
     // Get all local tasks
-    const localTasks = await this.localStore.getAllTasks()
+    const container = remoteService.getTaskContainerUrl()
+    const localTasks = (await this.localStore.getAllTasks()).filter(
+      task => task.url.startsWith('temp:') || task.url.startsWith(container),
+    )
     const localTaskMap = new Map(localTasks.map(t => [t.url, t]))
 
     const createdUrls = new Set<string>()
+    let writeError: unknown
 
     // PHASE 1a: Push pending deletions to remote, then clean up tombstones
     for (const localTask of localTasks) {
@@ -221,11 +213,9 @@ export class SyncService {
         try {
           await remoteService.deleteTask(localTask.url)
         } catch (err) {
-          console.error(
-            `Failed to delete remote task ${localTask.url}, will retry on next sync:`,
-            err,
-          )
-          continue // keep the tombstone, retry next sync
+          if (isSolidFetchError(err)) throw err
+          writeError ??= err
+          continue
         }
       }
       await this.localStore.deleteTask(localTask.url, localTask)
@@ -235,43 +225,26 @@ export class SyncService {
     for (const localTask of localTasks) {
       if (this.remoteService !== remoteService) return
       if (localTask.syncStatus === 'deleted') continue
-      const isNewTask = localTask.url.startsWith('temp:')
-      const remoteTask = remoteTaskMap.get(localTask.url)
+      try {
+        const remoteTask = remoteTaskMap.get(localTask.url)
 
-      if (isNewTask) {
-        // New local task: create in remote
-        createdUrls.add(await this.createRemoteTask(localTask, remoteService))
-      } else if (remoteTask) {
-        // Task exists in both: merge if local has changes
-        if (localTask.syncStatus === 'pending') {
-          await this.mergeAndUpdate(localTask, remoteTask)
-        }
-      } else {
-        // Task exists locally but not remotely
-        // This means it was deleted on another device
-        if (localTask.syncStatus === 'synced') {
-          // Was synced before, now gone - respect the deletion
-          console.log(
-            `Task ${localTask.url} deleted remotely, removing locally`,
-          )
-          await this.localStore.deleteTask(localTask.url, localTask)
-        } else {
-          // syncStatus is 'pending': local modifications since last sync,
-          // but task was deleted remotely. Apply conflict resolution strategy.
-          if (this.conflictResolution === 'local-wins') {
-            console.log(
-              `Task ${localTask.url} had pending changes and was deleted remotely, recreating remotely (local-wins)`,
-            )
-            createdUrls.add(
-              await this.createRemoteTask(localTask, remoteService),
-            )
-          } else {
-            console.log(
-              `Task ${localTask.url} had pending changes but was deleted remotely, removing locally`,
-            )
-            await this.localStore.deleteTask(localTask.url, localTask)
+        if (localTask.url.startsWith('temp:')) {
+          createdUrls.add(await this.createRemoteTask(localTask, remoteService))
+        } else if (remoteTask) {
+          if (localTask.syncStatus === 'pending') {
+            await this.mergeAndUpdate(localTask, remoteTask)
           }
+        } else if (
+          localTask.syncStatus !== 'synced' &&
+          this.conflictResolution === 'local-wins'
+        ) {
+          createdUrls.add(await this.createRemoteTask(localTask, remoteService))
+        } else {
+          await this.localStore.deleteTask(localTask.url, localTask)
         }
+      } catch (err) {
+        if (isSolidFetchError(err)) throw err
+        writeError ??= err
       }
     }
 
@@ -302,6 +275,7 @@ export class SyncService {
     }
 
     if (this.remoteService === remoteService) {
+      if (writeError) throw writeError
       await this.localStore.setLastSyncTime(new Date())
     }
   }
@@ -313,7 +287,7 @@ export class SyncService {
     localTask: StoredTask,
     remoteService: RemoteTaskService,
   ): Promise<string> {
-    const newTask = new Task()
+    const newTask = remoteService.createTask?.() ?? new Task()
     newTask.title = localTask.title
     newTask.description = localTask.description
     newTask.priority = localTask.priority
@@ -484,9 +458,7 @@ export class SyncService {
   /**
    * Delete a task.
    * For temp: tasks (never synced), deletes immediately.
-   * For synced tasks, marks as deleted locally (tombstone) and attempts
-   * immediate remote deletion; if offline the tombstone ensures the remote
-   * deletion is retried on the next sync.
+   * For synced tasks, persists a tombstone for the next sync to flush.
    */
   async deleteTask(taskUrl: string): Promise<void> {
     taskUrl = this.resolveTaskUrl(taskUrl)
@@ -496,28 +468,14 @@ export class SyncService {
       return
     }
 
-    // Mark as deleted locally (tombstone)
     await this.localStore.markAsDeleted(taskUrl)
+  }
 
-    // Attempt immediate remote deletion (optimistic), serialized with syncs so
-    // it cannot overlap a save on the same document.
-    if (this.remoteService) {
-      const release = await this.acquireWriteLock()
-
-      try {
-        await this.remoteService.deleteTask(taskUrl)
-        // Remote deletion succeeded: remove the local tombstone
-        await this.localStore.deleteTask(taskUrl)
-      } catch (err) {
-        console.error(
-          'Failed to delete remote task, tombstone kept for retry on next sync:',
-          err,
-        )
-        // Tombstone remains; Phase 1a of next sync will retry
-      } finally {
-        release()
-      }
-    }
+  async deleteSubtree(urls: string[], parent?: TaskClass): Promise<void> {
+    await this.localStore.deleteSubtree(
+      urls.map(url => this.resolveTaskUrl(url)),
+      parent && this.toLocalTask(parent),
+    )
   }
 }
 

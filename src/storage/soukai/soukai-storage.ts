@@ -6,10 +6,7 @@ import { findStaleSingleValuedTriples } from './recover-metadata'
 import { TaskClass, Status } from '@/models/TaskClass'
 import { TaskGraph } from '@/models/TaskGraph'
 import { withTrailingSlash } from '@/utils/url'
-import {
-  FetchRetryExhaustedError,
-  withRateLimitRetry,
-} from './rate-limit-fetch'
+import { isSolidFetchError, withRateLimitRetry } from './rate-limit-fetch'
 
 const TASK_CONTAINER_NAME = 'planner/tasks/'
 const LDP_CONTAINS = 'http://www.w3.org/ns/ldp#contains'
@@ -22,11 +19,18 @@ export class SolidTaskService {
   private engine: SolidEngine
   private authFetch: typeof fetch
 
-  constructor(podRootUri: string, authFetch: typeof fetch) {
+  constructor(
+    podRootUri: string,
+    authFetch: typeof fetch,
+    private readonly isSessionActive: () => boolean = () => true,
+  ) {
     this.taskContainerUrl = `${withTrailingSlash(podRootUri)}${TASK_CONTAINER_NAME}`
 
     // Retry transient HTTP failures (rate limiting) on every request.
-    this.authFetch = withRateLimitRetry(authFetch)
+    this.authFetch = withRateLimitRetry((input, init) => {
+      this.assertSessionActive()
+      return authFetch(input, init)
+    })
 
     // Initialize Soukai with the same rate-limit-aware authenticated fetch, and
     // keep concurrent document fetches small so the Pod is not overwhelmed (it
@@ -47,6 +51,39 @@ export class SolidTaskService {
     return this.taskContainerUrl
   }
 
+  private assertSessionActive(): void {
+    if (!this.isSessionActive()) {
+      throw new DOMException(
+        'The Solid session is no longer active',
+        'AbortError',
+      )
+    }
+  }
+
+  createTask(): Task {
+    this.assertSessionActive()
+    const task = new Task()
+    task.setEngine(this.engine)
+    return task
+  }
+
+  private async readTasks(documentUrl?: string): Promise<Task[]> {
+    this.assertSessionActive()
+    const tasks = (await Task.from(this.taskContainerUrl).all(
+      documentUrl ? { $in: [documentUrl] } : undefined,
+    )) as Task[]
+    for (const task of tasks) task.setEngine(this.engine)
+    return tasks
+  }
+
+  private async findTask(taskUrl: string): Promise<Task | undefined> {
+    // Soukai's single-resource find can hide read failures in production.
+    const documentUrl = taskUrl.split('#')[0]
+    return (await this.readTasks(documentUrl)).find(
+      task => task.url === taskUrl,
+    )
+  }
+
   /**
    * Fetch all tasks from the Solid Pod.
    *
@@ -61,19 +98,12 @@ export class SolidTaskService {
    */
   async fetchTasks(): Promise<Task[]> {
     try {
-      const tasks = await Task.from(this.taskContainerUrl).all()
-      return tasks as Task[]
+      return await this.readTasks()
     } catch (err) {
+      if (isSolidFetchError(err)) throw err
       if (await this.isContainerMissing()) {
         return []
       }
-
-      // Rate limiting / server errors are not corruption: surface them so the
-      // sync service retries later instead of firing a storm of repair reads.
-      if (err instanceof FetchRetryExhaustedError) {
-        throw err
-      }
-
       return this.loadAllDocumentsWithRepair()
     }
   }
@@ -121,16 +151,13 @@ export class SolidTaskService {
     const tasks: Task[] = []
 
     for (const url of urls) {
-      let task: Task | null
-
       try {
-        task = await Task.find(url)
-      } catch {
+        tasks.push(...(await this.readTasks(url)))
+      } catch (err) {
+        if (isSolidFetchError(err)) throw err
         await this.repairDocument(url)
-        task = await Task.find(url)
+        tasks.push(...(await this.readTasks(url)))
       }
-
-      if (task) tasks.push(task)
     }
 
     if (urls.length > 0 && tasks.length === 0) {
@@ -182,15 +209,20 @@ export class SolidTaskService {
   /**
    * Delete a task by URL (recursively deletes subtasks)
    */
-  async deleteTask(taskUrl: string): Promise<void> {
+  async deleteTask(
+    taskUrl: string,
+    visited = new Set<string>(),
+  ): Promise<void> {
+    if (visited.has(taskUrl)) return
+    visited.add(taskUrl)
     try {
-      const task = await Task.find(taskUrl)
+      const task = await this.findTask(taskUrl)
       if (task) {
         // First, recursively delete all subtasks
         if (task.subTaskUrls && task.subTaskUrls.length > 0) {
           for (const subTaskUrl of task.subTaskUrls) {
             const absoluteUrl = this.toAbsoluteUrl(subTaskUrl)
-            await this.deleteTask(absoluteUrl)
+            await this.deleteTask(absoluteUrl, visited)
           }
         }
         // Then delete the task itself
@@ -285,7 +317,7 @@ export class SolidTaskService {
 
     if (taskClass.fullId) {
       // Existing task - fetch and update
-      const existing = await Task.find(taskClass.fullId)
+      const existing = await this.findTask(taskClass.fullId)
       if (existing) {
         task = existing
         this.updateTaskFromTaskClass(task, taskClass)
@@ -345,7 +377,7 @@ export class SolidTaskService {
    * Convert TaskClass to Soukai Task model
    */
   private convertToSoukaiTask(taskClass: TaskClass): Task {
-    const task = new Task()
+    const task = this.createTask()
 
     // Set URL if available
     if (taskClass.fullId) {
@@ -417,6 +449,7 @@ export class SolidTaskService {
 export function createSolidTaskService(
   podRootUri: string,
   authFetch: typeof fetch,
+  isSessionActive?: () => boolean,
 ): SolidTaskService {
-  return new SolidTaskService(podRootUri, authFetch)
+  return new SolidTaskService(podRootUri, authFetch, isSessionActive)
 }

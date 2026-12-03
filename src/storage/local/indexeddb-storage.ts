@@ -1,5 +1,5 @@
 import { openDB } from 'idb'
-import type { DBSchema, IDBPDatabase } from 'idb'
+import type { DBSchema, IDBPDatabase, IDBPObjectStore } from 'idb'
 import { v4 as uuidv4 } from 'uuid'
 
 /**
@@ -38,6 +38,36 @@ interface TaskDB extends DBSchema {
 }
 
 export type StoredTask = TaskDB['tasks']['value']
+type TaskInput = Omit<
+  StoredTask,
+  | 'lastModified'
+  | 'revision'
+  | 'syncStatus'
+  | 'dateCreated'
+  | 'startDate'
+  | 'endDate'
+> & {
+  dateCreated?: Date | string
+  startDate?: Date | string
+  endDate?: Date | string
+}
+
+function toStoredTask(
+  task: TaskInput,
+  syncStatus: StoredTask['syncStatus'],
+): StoredTask {
+  const iso = (date?: Date | string) =>
+    typeof date === 'string' ? date : date?.toISOString()
+  return {
+    ...task,
+    dateCreated: iso(task.dateCreated),
+    startDate: iso(task.startDate),
+    endDate: iso(task.endDate),
+    lastModified: new Date().toISOString(),
+    revision: uuidv4(),
+    syncStatus,
+  }
+}
 
 function matchesSnapshot(
   current: StoredTask | undefined,
@@ -86,50 +116,28 @@ export class IndexedDBTaskStorage {
    * Accepts dates as either Date objects or ISO strings for flexibility
    */
   async saveTask(
-    task: {
-      url: string
-      title: string
-      description?: string
-      priority?: number
-      dateCreated?: Date | string
-      startDate?: Date | string
-      endDate?: Date | string
-      status?: string
-      subTaskUrls?: string[]
-      parentTaskUrl?: string
-    },
+    task: TaskInput,
     sync?: { expected: StoredTask | undefined },
   ): Promise<void> {
+    const taskData = toStoredTask(task, sync ? 'synced' : 'pending')
     if (!this.db) await this.init()
-
-    // Helper to convert Date | string to ISO string
-    const toISOString = (date?: Date | string): string | undefined => {
-      if (!date) return undefined
-      if (typeof date === 'string') return date
-      return date.toISOString()
-    }
-
-    const taskData: StoredTask = {
-      url: task.url,
-      title: task.title,
-      description: task.description,
-      priority: task.priority,
-      dateCreated: toISOString(task.dateCreated),
-      startDate: toISOString(task.startDate),
-      endDate: toISOString(task.endDate),
-      status: task.status,
-      subTaskUrls: task.subTaskUrls,
-      parentTaskUrl: task.parentTaskUrl,
-      lastModified: new Date().toISOString(),
-      revision: uuidv4(),
-      syncStatus: sync ? 'synced' : 'pending',
-    }
 
     if (sync) {
       await this.applySyncResult(task.url, sync.expected, taskData)
     } else {
       await this.db!.put('tasks', taskData)
     }
+  }
+
+  async saveTasks(tasks: TaskInput[]): Promise<void> {
+    const records = tasks.map(task => toStoredTask(task, 'pending'))
+    if (!this.db) await this.init()
+
+    const transaction = this.db!.transaction('tasks', 'readwrite')
+    await Promise.all([
+      transaction.done,
+      ...records.map(task => transaction.store.put(task)),
+    ])
   }
 
   /**
@@ -208,12 +216,41 @@ export class IndexedDBTaskStorage {
    */
   async markAsDeleted(url: string): Promise<void> {
     if (!this.db) await this.init()
+    const transaction = this.db!.transaction('tasks', 'readwrite')
+    await Promise.all([
+      transaction.done,
+      this.writeTombstone(transaction.store, url),
+    ])
+  }
 
-    const task = await this.db!.get('tasks', url)
+  private async writeTombstone(
+    store: IDBPObjectStore<TaskDB, ['tasks'], 'tasks', 'readwrite'>,
+    url: string,
+  ) {
+    const task = await store.get(url)
     if (task) {
-      task.syncStatus = 'deleted'
-      await this.db!.put('tasks', task)
+      await store.put({
+        ...task,
+        syncStatus: 'deleted',
+        revision: uuidv4(),
+      })
     }
+  }
+
+  async deleteSubtree(urls: string[], parent?: TaskInput): Promise<void> {
+    const parentTask = parent && toStoredTask(parent, 'pending')
+    if (!this.db) await this.init()
+    const transaction = this.db!.transaction('tasks', 'readwrite')
+    const writes = urls.map(url =>
+      url.startsWith('temp:')
+        ? transaction.store.delete(url)
+        : this.writeTombstone(transaction.store, url),
+    )
+    await Promise.all([
+      transaction.done,
+      parentTask && transaction.store.put(parentTask),
+      ...writes,
+    ])
   }
 
   /**

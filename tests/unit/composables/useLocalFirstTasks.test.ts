@@ -1,10 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { effectScope, nextTick } from 'vue'
 import '../../mocks/solid-session.mock'
 import { setupPinia } from '../../helpers/pinia'
 import { useLocalFirstTasks } from '@/composables/useLocalFirstTasks'
-import { useSolidStorage } from '@/composables/useSolidStorage'
-import { useIndexedDBStorage } from '@/composables/useIndexedDBStorage'
 import { useTaskStore } from '@/stores/tasks'
 import { TaskGraph } from '@/models/TaskGraph'
 import { TaskClass, Status } from '@/models/TaskClass'
@@ -14,10 +12,13 @@ import { findStorage } from '@renyuneyun/solid-helper'
 import { sessionState } from '../../mocks/solid-session.mock'
 
 const createSyncServiceMock = () => ({
+  getStatus: vi.fn().mockReturnValue('idle'),
+  saveLocalTasks: vi.fn(),
   loadLocal: vi.fn().mockResolvedValue([]),
   saveLocal: vi.fn(),
   sync: vi.fn().mockResolvedValue(undefined),
   deleteTask: vi.fn(),
+  deleteSubtree: vi.fn(),
   onStatusChange: vi.fn().mockImplementation(() => () => {}),
   setRemoteService: vi.fn(),
   isAutoSyncRunning: vi.fn().mockReturnValue(false),
@@ -50,6 +51,7 @@ const taskStoreMock = {
   get tasks() {
     return [...taskStoreMock.taskMap.values()]
   },
+  moveTask: vi.fn(),
 }
 
 const resetTaskStoreMock = () => {
@@ -93,7 +95,13 @@ describe('useLocalFirstTasks', () => {
     createSolidTaskService as unknown as ReturnType<typeof vi.fn>
   const findStorageMock = findStorage as unknown as ReturnType<typeof vi.fn>
 
+  let scope: ReturnType<typeof effectScope>
+  const useInScope = () => scope.run(useLocalFirstTasks)!
+
+  afterEach(() => scope.stop())
+
   beforeEach(() => {
+    scope = effectScope()
     setupPinia()
     sessionState.webid = null
     sessionState.session = null
@@ -113,7 +121,7 @@ describe('useLocalFirstTasks', () => {
 
     syncServiceMock.loadLocal.mockResolvedValue(tasks)
 
-    useLocalFirstTasks()
+    useInScope()
 
     await nextTick()
     await flushPromises()
@@ -126,6 +134,7 @@ describe('useLocalFirstTasks', () => {
     expect(createSolidTaskServiceMock).toHaveBeenCalledWith(
       'https://storage.example/',
       sessionState.session!.fetch,
+      expect.any(Function),
     )
     expect(syncServiceMock.setRemoteService).toHaveBeenCalledWith(serviceMock)
     expect(syncServiceMock.loadLocal).toHaveBeenCalled()
@@ -142,7 +151,7 @@ describe('useLocalFirstTasks', () => {
 
     syncServiceMock.loadLocal.mockResolvedValue([])
 
-    const localFirst = useLocalFirstTasks()
+    const localFirst = useInScope()
 
     await nextTick()
     await flushPromises()
@@ -172,7 +181,7 @@ describe('useLocalFirstTasks', () => {
 
     syncServiceMock.loadLocal.mockResolvedValue([])
 
-    const localFirst = useLocalFirstTasks()
+    const localFirst = useInScope()
 
     await nextTick()
     await flushPromises()
@@ -199,7 +208,7 @@ describe('useLocalFirstTasks', () => {
 
     syncServiceMock.loadLocal.mockResolvedValue(tasks)
 
-    useLocalFirstTasks()
+    useInScope()
 
     await nextTick()
     await flushPromises()
@@ -207,5 +216,77 @@ describe('useLocalFirstTasks', () => {
     const store = useTaskStore()
     expect(store.tasks).toHaveLength(1)
     expect(syncServiceMock.loadLocal).toHaveBeenCalled()
+  })
+
+  it('reloads a stale snapshot after a second view saves an edit', async () => {
+    const [original] = createMockTasks(1)
+    const localFirst = useInScope()
+    const otherView = useInScope()
+    await flushPromises()
+
+    let resolveRead!: (tasks: TaskClass[]) => void
+    syncServiceMock.loadLocal.mockImplementationOnce(
+      () =>
+        new Promise<TaskClass[]>(resolve => {
+          resolveRead = resolve
+        }),
+    )
+    const read = localFirst.loadTasks()
+
+    const edited = new TaskClass({
+      id: original.id,
+      name: 'Edited',
+      addedDate: original.addedDate,
+    })
+    await otherView.updateTask(edited)
+    syncServiceMock.loadLocal.mockResolvedValue([edited])
+    resolveRead([original])
+    await read
+
+    expect(useTaskStore().taskMap.get(original.id)?.name).toBe('Edited')
+  })
+
+  it('clears a previously loaded list when the latest storage read is empty', async () => {
+    syncServiceMock.loadLocal.mockResolvedValueOnce(createMockTasks(1))
+    const localFirst = useInScope()
+    await flushPromises()
+
+    await localFirst.loadTasks()
+
+    expect(useTaskStore().tasks).toEqual([])
+  })
+
+  it('deletes a new task from local storage before it has a Pod URL', async () => {
+    const localFirst = useInScope()
+    await flushPromises()
+    const task = new TaskClass({
+      id: 'draft',
+      name: 'Draft',
+      addedDate: new Date(),
+    })
+    await localFirst.addTask(task)
+    await localFirst.removeTask(task)
+
+    expect(syncServiceMock.deleteTask).toHaveBeenCalledWith('temp:draft')
+  })
+
+  it('persists the whole selected subtree before requesting sync', async () => {
+    const localFirst = useInScope()
+    await flushPromises()
+    const [parent, child] = createMockTasks(2)
+    parent.childIds = [child.id]
+    child.parentId = parent.id
+    const store = useTaskStore()
+    store.loadTaskClasses([parent, child], TaskGraph.fromTasks([parent, child]))
+
+    await localFirst.removeTask(parent)
+
+    expect(syncServiceMock.deleteSubtree).toHaveBeenCalledWith(
+      [
+        parent.fullId || `temp:${parent.id}`,
+        child.fullId || `temp:${child.id}`,
+      ],
+      undefined,
+    )
   })
 })

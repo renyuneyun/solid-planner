@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { effectScope, nextTick } from 'vue'
 import '../../mocks/solid-session.mock'
 import { setupPinia } from '../../helpers/pinia'
 import { useSolidStorage } from '@/composables/useSolidStorage'
-import { TaskClass, Status } from '@/models/TaskClass'
+import { TaskClass } from '@/models/TaskClass'
 import { createMockTasks } from '../../mocks/task.mock'
 import { createSolidTaskService } from '@/storage/soukai/soukai-storage'
 import { findStorage } from '@renyuneyun/solid-helper'
@@ -29,7 +29,13 @@ describe('useSolidStorage', () => {
     createSolidTaskService as unknown as ReturnType<typeof vi.fn>
   const findStorageMock = findStorage as unknown as ReturnType<typeof vi.fn>
 
+  let scope: ReturnType<typeof effectScope>
+  const useInScope = () => scope.run(useSolidStorage)!
+
+  afterEach(() => scope.stop())
+
   beforeEach(() => {
+    scope = effectScope()
     setupPinia()
     sessionState.webid = null
     sessionState.session = null
@@ -43,7 +49,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -51,6 +57,41 @@ describe('useSolidStorage', () => {
     expect(solidStorage.isAuthenticated.value).toBe(true)
     expect(solidStorage.hasService.value).toBe(true)
     expect(solidStorage.getService()).toEqual(serviceMock)
+  })
+
+  it('shares a single storage lookup and service across concurrent views', async () => {
+    authenticateSession()
+    findStorageMock.mockResolvedValue('https://storage.example/')
+    createSolidTaskServiceMock.mockImplementation(() => createServiceMock())
+
+    const first = useInScope()
+    const second = useInScope()
+    await nextTick()
+
+    expect(first.getService()).toBe(second.getService())
+    expect(first.getService()).not.toBeNull()
+    expect(createSolidTaskServiceMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards a storage lookup that completes after logout', async () => {
+    authenticateSession()
+    let resolveLookup!: (url: string) => void
+    findStorageMock.mockImplementation(
+      () =>
+        new Promise<string>(resolve => {
+          resolveLookup = resolve
+        }),
+    )
+    const storage = useInScope()
+
+    sessionState.webid = null
+    sessionState.session = null
+    await nextTick()
+    resolveLookup('https://previous-storage.example/')
+    await nextTick()
+
+    expect(storage.getService()).toBeNull()
+    expect(createSolidTaskServiceMock).not.toHaveBeenCalled()
   })
 
   it('loads tasks from Solid Pod', async () => {
@@ -61,7 +102,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -79,7 +120,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -102,7 +143,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -121,7 +162,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -138,7 +179,7 @@ describe('useSolidStorage', () => {
     findStorageMock.mockResolvedValue('https://storage.example/')
     createSolidTaskServiceMock.mockReturnValue(serviceMock)
 
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -156,7 +197,7 @@ describe('useSolidStorage', () => {
   })
 
   it('throws error when trying to load without service', async () => {
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     await expect(solidStorage.loadRemote()).rejects.toThrow(
       'Solid service not initialized',
@@ -164,7 +205,7 @@ describe('useSolidStorage', () => {
   })
 
   it('throws error when trying to save without service', async () => {
-    const solidStorage = useSolidStorage()
+    const solidStorage = useInScope()
 
     const task = new TaskClass({
       id: 'task-1',

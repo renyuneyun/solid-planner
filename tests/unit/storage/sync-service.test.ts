@@ -589,48 +589,13 @@ describe('SyncService', () => {
       expect(mockLocalStore.markAsDeleted).not.toHaveBeenCalled()
     })
 
-    it('marks synced tasks as deleted (tombstone) before remote deletion', async () => {
-      mockRemoteService.deleteTask.mockResolvedValue(undefined)
-
+    it('persists a synced task tombstone without waiting on the Pod', async () => {
       await syncService.deleteTask('https://pod.example/tasks/task-1')
 
       expect(mockLocalStore.markAsDeleted).toHaveBeenCalledWith(
         'https://pod.example/tasks/task-1',
       )
-    })
-
-    it('removes tombstone after successful remote deletion', async () => {
-      mockRemoteService.deleteTask.mockResolvedValue(undefined)
-
-      await syncService.deleteTask('https://pod.example/tasks/task-1')
-
-      expect(mockLocalStore.deleteTask).toHaveBeenCalledWith(
-        'https://pod.example/tasks/task-1',
-      )
-    })
-
-    it('keeps tombstone when offline so next sync retries remote deletion', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      mockRemoteService.deleteTask.mockRejectedValue(new Error('Network error'))
-
-      await syncService.deleteTask('https://pod.example/tasks/task-1')
-
-      expect(mockLocalStore.markAsDeleted).toHaveBeenCalledWith(
-        'https://pod.example/tasks/task-1',
-      )
-      // tombstone NOT cleaned up — deleteTask should not be called
-      expect(mockLocalStore.deleteTask).not.toHaveBeenCalled()
-      consoleSpy.mockRestore()
-    })
-
-    it('keeps tombstone when no remote service is set', async () => {
-      syncService.setRemoteService(null)
-
-      await syncService.deleteTask('https://pod.example/tasks/task-1')
-
-      expect(mockLocalStore.markAsDeleted).toHaveBeenCalledWith(
-        'https://pod.example/tasks/task-1',
-      )
+      expect(mockRemoteService.deleteTask).not.toHaveBeenCalled()
       expect(mockLocalStore.deleteTask).not.toHaveBeenCalled()
     })
   })
@@ -658,7 +623,6 @@ describe('SyncService', () => {
     })
 
     it('keeps tombstone when remote deletion fails during sync', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const tombstone = {
         url: 'https://pod.example/tasks/deleted-task',
         title: 'Deleted Task',
@@ -669,10 +633,19 @@ describe('SyncService', () => {
       mockRemoteService.fetchTasks.mockResolvedValue([])
       mockRemoteService.deleteTask.mockRejectedValue(new Error('Network error'))
 
+      await expect(syncService.sync()).rejects.toThrow('Network error')
+      expect(mockLocalStore.deleteTask).not.toHaveBeenCalled()
+      expect(mockLocalStore.setLastSyncTime).not.toHaveBeenCalled()
+      expect(syncService.getStatus()).toBe('error')
+
+      mockRemoteService.deleteTask.mockResolvedValue(undefined)
       await syncService.sync()
 
-      expect(mockLocalStore.deleteTask).not.toHaveBeenCalled()
-      consoleSpy.mockRestore()
+      expect(mockLocalStore.deleteTask).toHaveBeenCalledWith(
+        tombstone.url,
+        tombstone,
+      )
+      expect(syncService.getStatus()).toBe('idle')
     })
 
     it('skips tombstones when pulling remote tasks (prevents resurrection)', async () => {
@@ -704,6 +677,23 @@ describe('SyncService', () => {
   })
 
   describe('fetch failure safety', () => {
+    it('preserves tasks from a different Pod when the active Pod is empty', async () => {
+      const tasks = (['synced', 'pending', 'deleted'] as const).map(
+        syncStatus => ({
+          url: `https://previous-pod.example/tasks/${syncStatus}`,
+          title: 'Previous Pod task',
+          lastModified: '2026-01-10T10:00:00.000Z',
+          syncStatus,
+        }),
+      )
+      mockLocalStore.getAllTasks.mockResolvedValue(tasks)
+      await syncService.sync()
+
+      expect(mockLocalStore.deleteTask).not.toHaveBeenCalled()
+      expect(mockLocalStore.remapTask).not.toHaveBeenCalled()
+      expect(mockRemoteService.deleteTask).not.toHaveBeenCalled()
+    })
+
     it('does not delete or modify local tasks when the remote fetch fails', async () => {
       const localTask = {
         url: 'https://pod.example/tasks/task-1',
@@ -723,6 +713,32 @@ describe('SyncService', () => {
   })
 
   describe('write serialization', () => {
+    it('sends an independent edit when another task rejects its update', async () => {
+      const firstUrl = 'https://pod.example/tasks/first'
+      const secondUrl = 'https://pod.example/tasks/second'
+      const tasks = [firstUrl, secondUrl].map(url => ({
+        url,
+        title: 'Edited task',
+        lastModified: '2026-01-20T10:00:00.000Z',
+        syncStatus: 'pending' as const,
+      }))
+      const first = {
+        url: firstUrl,
+        save: vi.fn().mockRejectedValue(new Error('Task is read-only')),
+      }
+      const second = {
+        url: secondUrl,
+        save: vi.fn().mockResolvedValue(undefined),
+      }
+      mockLocalStore.getAllTasks.mockResolvedValue(tasks)
+      mockRemoteService.fetchTasks.mockResolvedValue([first, second])
+
+      await expect(syncService.sync()).rejects.toThrow('Task is read-only')
+
+      expect(second.save).toHaveBeenCalledTimes(1)
+      expect(mockLocalStore.markAsSynced.mock.calls).toEqual([[tasks[1]]])
+    })
+
     it('pushes an edit saved after an active sync took its local snapshot', async () => {
       const firstUrl = 'https://pod.example/tasks/first'
       const secondUrl = 'https://pod.example/tasks/second'
@@ -806,32 +822,33 @@ describe('SyncService', () => {
       expect(localTasks.get(secondUrl)?.syncStatus).toBe('synced')
     })
 
-    it('waits for an in-progress sync before performing a remote delete', async () => {
-      let releaseFetch!: (_tasks: Task[]) => void
+    it('commits the tombstone locally while a Pod fetch is outstanding', async () => {
+      let releaseFetch!: (tasks: Task[]) => void
       mockRemoteService.fetchTasks.mockReturnValue(
         new Promise<Task[]>(resolve => {
           releaseFetch = resolve
         }),
       )
-      mockRemoteService.deleteTask.mockResolvedValue(undefined)
-      mockLocalStore.getAllTasks.mockResolvedValue([])
+      const url = 'https://pod.example/tasks/task-1'
+      const tombstone = {
+        url,
+        title: 'Deleted Task',
+        lastModified: '2026-01-10T10:00:00.000Z',
+        syncStatus: 'deleted' as const,
+      }
 
-      const syncPromise = syncService.sync()
-      const deletePromise = syncService.deleteTask(
-        'https://pod.example/tasks/task-1',
-      )
+      const sync = syncService.sync()
+      await syncService.deleteTask(url)
 
-      await Promise.resolve()
-
+      expect(mockLocalStore.markAsDeleted).toHaveBeenCalledWith(url)
       expect(mockRemoteService.deleteTask).not.toHaveBeenCalled()
 
+      mockLocalStore.getAllTasks.mockResolvedValue([tombstone])
       releaseFetch([])
-      await syncPromise
-      await deletePromise
+      await sync
 
-      expect(mockRemoteService.deleteTask).toHaveBeenCalledWith(
-        'https://pod.example/tasks/task-1',
-      )
+      expect(mockRemoteService.deleteTask).toHaveBeenCalledWith(url)
+      expect(mockLocalStore.deleteTask).toHaveBeenCalledWith(url, tombstone)
     })
   })
 

@@ -66,7 +66,7 @@ describe('SolidTaskService', () => {
     expect(tasks[1].title).toBe('B')
   })
 
-it('does not treat a loading failure as an empty remote', async () => {
+  it('does not treat a loading failure as an empty remote', async () => {
     const service = new SolidTaskService(podRoot, authFetch)
     vi.spyOn(MockTaskModel, 'from').mockReturnValue({
       all: async () => {
@@ -139,14 +139,12 @@ it('does not treat a loading failure as an empty remote', async () => {
     })
 
     vi.spyOn(MockTaskModel, 'from').mockReturnValue({
-      all: async () => {
-        throw new Error('Invalid Date value')
+      all: async (filters?: { $in: string[] }) => {
+        if (!filters || !repaired) throw new Error('Invalid Date value')
+        expect(filters.$in).toEqual([taskUrl])
+        return [new MockTask({ url: taskUrl + '#it', title: 'Broken' })]
       },
     } as never)
-    vi.spyOn(MockTaskModel, 'find').mockImplementation((async (url: string) => {
-      if (url === taskUrl && !repaired) throw new Error('Invalid Date value')
-      return new MockTask({ url: taskUrl, title: 'Broken' })
-    }) as never)
 
     const tasks = await service.fetchTasks()
 
@@ -163,13 +161,11 @@ it('does not treat a loading failure as an empty remote', async () => {
     const containerTurtle = `<${containerUrl}> <http://www.w3.org/ns/ldp#contains> <doc-broken> .`
 
     vi.spyOn(MockTaskModel, 'from').mockReturnValue({
-      all: async () => {
-        throw new Error('Invalid Date value')
+      all: async (filters?: { $in: string[] }) => {
+        if (!filters) throw new Error('Invalid Date value')
+        return []
       },
     } as never)
-    vi.spyOn(MockTaskModel, 'find').mockImplementation(
-      (async () => null) as never,
-    )
     authFetch.mockImplementation(async url => {
       if (String(url) === containerUrl) return response(containerTurtle)
       return response('not found', 404)
@@ -264,6 +260,36 @@ it('does not treat a loading failure as an empty remote', async () => {
     >
     expect(stored.title).toBe('Updated')
     expect(stored.status).toBe(Status.COMPLETED)
+  })
+
+  it('propagates a failed document read instead of reporting the deletion complete', async () => {
+    const service = new SolidTaskService(podRoot, authFetch)
+    const documentUrl = containerUrl + 'gone'
+    const all = vi
+      .fn()
+      .mockRejectedValue(new FetchRetryExhaustedError(documentUrl, 503))
+    vi.spyOn(MockTaskModel, 'from').mockReturnValue({ all } as never)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(service.deleteTask(documentUrl + '#it')).rejects.toThrow(
+      'HTTP 503',
+    )
+
+    expect(all).toHaveBeenCalledWith({ $in: [documentUrl] })
+    consoleError.mockRestore()
+  })
+
+  it('surfaces a transport error wrapped by Soukai without probing the container again', async () => {
+    const service = new SolidTaskService(podRoot, authFetch)
+    const error = Object.assign(new Error('Network request failed'), {
+      cause: new FetchRetryExhaustedError(containerUrl, 429),
+    })
+    vi.spyOn(MockTaskModel, 'from').mockReturnValue({
+      all: vi.fn().mockRejectedValue(error),
+    } as never)
+
+    await expect(service.fetchTasks()).rejects.toBe(error)
+    expect(authFetch).not.toHaveBeenCalled()
   })
 
   it('should delete a task and its descendants', async () => {

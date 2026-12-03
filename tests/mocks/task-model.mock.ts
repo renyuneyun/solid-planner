@@ -45,6 +45,8 @@ export class MockTask {
     Object.assign(this, data)
   }
 
+  setEngine = vi.fn()
+
   async save(containerUrl?: string) {
     if (!this.url) {
       const baseUrl = containerUrl ?? 'https://mock.pod/tasks/'
