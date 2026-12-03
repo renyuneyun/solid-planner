@@ -8,19 +8,30 @@ describe('IndexedDBTaskStorage', () => {
     get: ReturnType<typeof vi.fn>
     getAll: ReturnType<typeof vi.fn>
     delete: ReturnType<typeof vi.fn>
+    transaction: ReturnType<typeof vi.fn>
   }
   let mockDb: MockDb
+  let transactionStore: {
+    get: ReturnType<typeof vi.fn>
+    put: ReturnType<typeof vi.fn>
+    delete: ReturnType<typeof vi.fn>
+  }
 
   beforeEach(async () => {
     // Create a fresh instance for each test
     storage = new IndexedDBTaskStorage()
 
     // Mock the database
+    transactionStore = { get: vi.fn(), put: vi.fn(), delete: vi.fn() }
     mockDb = {
       put: vi.fn(),
       get: vi.fn(),
       getAll: vi.fn(),
       delete: vi.fn(),
+      transaction: vi.fn().mockReturnValue({
+        store: transactionStore,
+        done: Promise.resolve(),
+      }),
     }
 
     // Initialize with mock db
@@ -190,12 +201,11 @@ describe('IndexedDBTaskStorage', () => {
         syncStatus: 'pending' as const,
       }
 
-      mockDb.get = vi.fn().mockResolvedValue(existingTask)
+      transactionStore.get.mockResolvedValue(existingTask)
 
-      await storage.markAsSynced('https://example.com/task1')
+      await storage.markAsSynced(existingTask)
 
-      expect(mockDb.put).toHaveBeenCalledWith(
-        'tasks',
+      expect(transactionStore.put).toHaveBeenCalledWith(
         expect.objectContaining({
           url: 'https://example.com/task1',
           syncStatus: 'synced',
@@ -203,13 +213,99 @@ describe('IndexedDBTaskStorage', () => {
       )
     })
 
-    it('should do nothing if task does not exist', async () => {
-      mockDb.get = vi.fn().mockResolvedValue(undefined)
+    it('keeps a newer edit pending even when both edits have the same timestamp', async () => {
+      const pushedTask = {
+        url: 'https://example.com/task1',
+        title: 'First edit',
+        lastModified: '2026-01-01T10:00:00.000Z',
+        revision: 'first',
+        syncStatus: 'pending' as const,
+      }
+      transactionStore.get.mockResolvedValue({
+        ...pushedTask,
+        title: 'Second edit',
+        revision: 'second',
+      })
 
-      await storage.markAsSynced('https://example.com/nonexistent')
+      await storage.markAsSynced(pushedTask)
 
-      expect(mockDb.put).not.toHaveBeenCalled()
+      expect(transactionStore.put).not.toHaveBeenCalled()
     })
+  })
+
+  it('writes the whole task batch through one read-write transaction', async () => {
+    await storage.saveTasks([
+      { url: 'temp:first', title: 'First task' },
+      { url: 'temp:second', title: 'Second task' },
+    ])
+
+    expect(mockDb.transaction.mock.calls).toEqual([['tasks', 'readwrite']])
+    expect(transactionStore.put.mock.calls).toEqual([
+      [expect.objectContaining({ url: 'temp:first', syncStatus: 'pending' })],
+      [expect.objectContaining({ url: 'temp:second', syncStatus: 'pending' })],
+    ])
+  })
+
+  it('creates a fresh tombstone revision in the same transaction as its read', async () => {
+    const task = {
+      url: 'https://example.com/task1',
+      title: 'Task',
+      lastModified: '2026-01-01T10:00:00.000Z',
+      revision: 'previous-revision',
+      syncStatus: 'pending',
+    }
+    transactionStore.get.mockResolvedValue(task)
+
+    await storage.markAsDeleted(task.url)
+
+    expect(mockDb.transaction.mock.calls).toEqual([['tasks', 'readwrite']])
+    expect(transactionStore.put).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: task.url,
+        syncStatus: 'deleted',
+        revision: expect.not.stringMatching(task.revision),
+      }),
+    )
+  })
+
+  it('preserves a local edit when a remote pull started from an older version', async () => {
+    const snapshot = {
+      url: 'https://example.com/task1',
+      title: 'Original',
+      lastModified: '2026-01-01T10:00:00.000Z',
+      syncStatus: 'synced' as const,
+    }
+    transactionStore.get.mockResolvedValue({
+      ...snapshot,
+      title: 'Local edit',
+      revision: 'edit',
+      syncStatus: 'pending',
+    })
+
+    await storage.saveTask(
+      { url: snapshot.url, title: 'Remote edit' },
+      { expected: snapshot },
+    )
+
+    expect(transactionStore.put).not.toHaveBeenCalled()
+  })
+
+  it('keeps an edit pending when replacing its temporary URL', async () => {
+    const snapshot = {
+      url: 'temp:task1',
+      title: 'Original',
+      lastModified: '2026-01-01T10:00:00.000Z',
+      revision: 'first',
+      syncStatus: 'pending' as const,
+    }
+    const edited = { ...snapshot, title: 'Local edit', revision: 'second' }
+    transactionStore.get.mockResolvedValue(edited)
+
+    const url = 'https://example.com/task1'
+    await expect(storage.remapTask(snapshot, url)).resolves.toBe(true)
+
+    expect(transactionStore.put).toHaveBeenCalledWith({ ...edited, url })
+    expect(transactionStore.delete).toHaveBeenCalledWith(snapshot.url)
   })
 
   describe('getAllTasks', () => {

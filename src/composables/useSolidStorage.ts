@@ -1,4 +1,4 @@
-import { ref, computed, watch } from 'vue'
+import { ref, shallowRef, computed, watch, type ShallowRef } from 'vue'
 import { useSessionStore } from 'solid-helper-vue'
 import {
   createSolidTaskService,
@@ -6,6 +6,16 @@ import {
 } from '@/storage/soukai/soukai-storage'
 import type { TaskClass } from '@/models/TaskClass'
 import { findStorage } from '@renyuneyun/solid-helper'
+
+const sessionServices = new WeakMap<
+  ReturnType<typeof useSessionStore>,
+  {
+    service: ShallowRef<SolidTaskService | null>
+    webId?: string
+    fetch?: typeof fetch
+    lookup?: Promise<void>
+  }
+>()
 
 /**
  * Composable for managing tasks with Solid Pod storage
@@ -16,7 +26,11 @@ export function useSolidStorage() {
 
   const isLoading = ref(false)
   const error = ref<string | null>(null)
-  const solidService = ref<SolidTaskService | null>(null)
+  const storage = sessionServices.get(sessionStore) ?? {
+    service: shallowRef<SolidTaskService | null>(null),
+  }
+  sessionServices.set(sessionStore, storage)
+  const solidService = storage.service
 
   const isAuthenticated = computed(() => !!sessionStore.webid)
   const hasService = computed(() => !!solidService.value)
@@ -25,26 +39,46 @@ export function useSolidStorage() {
    * Initialize the Solid service when user logs in
    */
   async function initializeService() {
-    if (!sessionStore.webid || !sessionStore.session?.fetch) {
+    const webId = sessionStore.webid || undefined
+    const authFetch = sessionStore.session?.fetch
+    if (storage.webId !== webId || storage.fetch !== authFetch) {
+      storage.webId = webId
+      storage.fetch = authFetch
+      storage.lookup = undefined
       solidService.value = null
-      return
     }
+    if (!webId || !authFetch || solidService.value) return
+
+    const lookup = (storage.lookup ??= findStorage(webId).then(storageUrl => {
+      // Check live credentials as well as the lookup identity before using the result.
+      if (
+        storage.lookup !== lookup ||
+        sessionStore.webid !== webId ||
+        sessionStore.session?.fetch !== authFetch
+      )
+        return
+      if (!storageUrl) throw new Error('Could not find storage for WebID')
+      const service: SolidTaskService = createSolidTaskService(
+        storageUrl,
+        authFetch,
+        (): boolean =>
+          solidService.value === service &&
+          sessionStore.webid === webId &&
+          sessionStore.session?.fetch === authFetch,
+      )
+      solidService.value = service
+    }))
 
     try {
-      const storageUrl = await findStorage(sessionStore.webid)
-      if (!storageUrl) {
-        throw new Error('Could not find storage for WebID')
-      }
-
-      solidService.value = createSolidTaskService(
-        storageUrl,
-        sessionStore.session.fetch,
-      )
+      await lookup
     } catch (err) {
+      if (storage.lookup !== lookup) return
       error.value =
         err instanceof Error ? err.message : 'Failed to initialize service'
       console.error('Failed to initialize Solid service:', err)
       throw err
+    } finally {
+      if (storage.lookup === lookup) storage.lookup = undefined
     }
   }
 
@@ -142,15 +176,11 @@ export function useSolidStorage() {
 
   // Watch for authentication changes and initialize service
   watch(
-    () => sessionStore.webid,
-    async newWebId => {
-      if (newWebId) {
-        await initializeService()
-      } else {
-        solidService.value = null
-      }
+    [() => sessionStore.webid, () => sessionStore.session?.fetch],
+    () => {
+      initializeService().catch(() => {})
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   return {

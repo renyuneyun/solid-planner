@@ -6,7 +6,47 @@
 
 Bidirectional merge between IndexedDB (local) and the Solid Pod (remote). Runs on login, on a 10-minute auto-sync timer, and on demand via `manualSync()`.
 
-## 4-phase algorithm
+## Correctness guarantees
+
+- **Local saves.** A successful edit or deletion is durable on this device even if the
+  Pod is unavailable. Pod requests run in the background. For overlapping edits of the
+  same task on this device, the last committed local revision is the pending version.
+  Edits of different tasks are independent. Saving the full task list captures its
+  values together and commits them in one IndexedDB transaction.
+- **Local reloads.** A read that began before a newer UI mutation or load cannot replace
+  the newer state. This applies across views sharing the same task store. A current,
+  successful empty read clears the view.
+- **Acknowledgements.** A push acknowledges only its IndexedDB revision. A pull or
+  deletion can change a local record only if it still matches the snapshot used to
+  make that decision. An edit made during a remote deletion remains pending.
+- **Deletes.** A successful local deletion hides the task immediately and, for a Pod
+  resource, persists a tombstone until the remote deletion is confirmed. A deletion
+  during first upload must still be applied if that upload succeeds. When the user
+  deletes a task and its descendants, the local subtree deletion and surviving
+  parent's relationship update commit together.
+- **Network failures.** A failed or timed-out read cannot establish that a task was
+  deleted. Failed writes retain pending work. An error for an individual document
+  allows independent documents to sync before the pass reports the error. A transport
+  failure ends the pass so a stalled Pod does not block each queued task in turn.
+  Aborting a request cannot prove whether the Pod applied a write.
+- **Sessions.** Views share a Pod service for the current session. A storage lookup
+  from an earlier session cannot install its service after sign-out. Task models
+  retain the engine they were loaded with, and an expired service cannot start
+  another HTTP request. A Pod listing applies to local records in that task container
+  and tasks still awaiting their first upload.
+
+The existing conflict strategy governs the same task edited on different devices.
+Field-level merges and exactly-once remote creation after an ambiguous write require
+a protocol beyond the local revision checks. In-process ordering also cannot serialize
+writers across tabs or browser contexts, even when they share IndexedDB.
+
+### Verification
+
+Use deferred promises for overlapping storage operations and fake timers for network
+delays. A regression test should fail on the unwanted state transition before the fix
+and assert which revision is visible locally, pending, or sent remotely after recovery.
+
+## Sync algorithm
 
 ### Phase 1a — Push deletions
 
@@ -18,26 +58,22 @@ For each local tombstone (`syncStatus = 'deleted'`):
 ### Phase 1b — Push active local tasks
 
 For each non-deleted local task:
-- **New task** (`temp:` URL): create in remote, record the old→new URL mapping.
-- **Exists in both, local is pending**: merge via `mergeAndUpdate` (see conflict resolution below).
+- **New task** (`temp:` URL): create in remote, then update the local record to use the canonical Pod URL.
+- **Exists in both, local is pending**: merge via `mergeAndUpdate` (see conflict resolution below). After a push succeeds, mark the version that was sent as synced.
 - **Exists locally but not remotely**:
   - `syncStatus = 'synced'` → was deleted on another device; remove locally.
   - `syncStatus = 'pending'` → conflict; apply the configured strategy (default `local-wins` recreates the task remotely).
 
-### Phase 2 — Update URLs for new tasks
+After a remote task is created or recreated, replace the old local record with the canonical Pod URL in a single IndexedDB transaction. If a newer version arrived during the push, carry it over to the new URL and sync it in a follow-up pass.
 
-Replace `temp:` local records with the canonical Pod URL from the mapping built in Phase 1b, then mark them as `synced`.
+### Phase 2 — Pull remote tasks
 
-### Phase 3 — Pull remote tasks
-
-For each remote task not already handled in Phase 2:
+For each remote task not already handled in Phase 1:
 - **Not in local**: add to local and mark `synced`.
 - **Both `synced`**: if remote `updatedAt` is newer, overwrite local.
 - **Local `pending`**: already handled in Phase 1b; skip.
 
-### Phase 4 — Mark all synced
-
-Set `syncStatus = 'synced'` for all remaining non-temp local tasks.
+Sync updates and deletions compare the current IndexedDB record with the version read at the start of the pass. A newer edit stays pending, even if both writes have the same timestamp.
 
 ## Conflict resolution strategies
 
@@ -86,7 +122,7 @@ Device A and B both modify the same task offline:
 3. Device B syncs → Phase 1b: task exists in both, B is pending → `mergeAndUpdate`.
    - `local-wins`: B's version overwrites remote.
    - `last-write-wins`: whichever `lastModified` is later wins.
-4. Device A syncs again → Phase 3: remote is now newer → pulls B's version.
+4. Device A syncs again → Phase 2: remote is now newer → pulls B's version.
 
 **Scenario 2: Deleted on another device, no local changes**
 
@@ -105,7 +141,7 @@ Device A and B both modify the same task offline:
 **Scenario 4: New task on another device**
 
 1. Device A creates and syncs a task.
-2. Device B syncs → Phase 3: new remote task → save locally and mark synced.
+2. Device B syncs → Phase 2: new remote task → save locally and mark synced.
 
 ## Singleton
 
@@ -117,11 +153,13 @@ Device A and B both modify the same task offline:
 
 ## Write serialization
 
-All remote-mutating operations (`sync()` and `deleteTask()`) are serialized behind a
-promise-based write queue (`withWriteLock`). A remote delete can never overlap an
-in-progress sync's `save()` on the same document, which would otherwise corrupt the
-document via Soukai's non-atomic read→`DELETE DATA`→`INSERT DATA` update (see the
-"Self-healing" note below).
+The sync service sends remote writes and tombstone deletions sequentially in a single
+pass. A local deletion returns after IndexedDB commits. A background pass then sends
+it to the Pod. Serializing writes on this client avoids overlap in Soukai's document
+read and SPARQL update sequence (see the self-healing note below).
+
+Local edits continue to save while the Pod is busy. Sync requests arriving during a pass
+share the active promise and schedule a follow-up pass to pick up those edits.
 
 ## Rate limiting and fetch safety
 
@@ -132,10 +170,13 @@ takes three precautions:
   `fetchTasks()` rethrows real errors and only returns `[]` when the task container itself is
   missing (HTTP 404). This is critical because the sync algorithm interprets an empty remote
   list as "every local synced task was deleted remotely" and would wipe local storage.
-- **Back off on 429.** Every request goes through `withRateLimitRetry` (`rate-limit-fetch.ts`),
-  which retries HTTP 429/502/503/504 honouring `Retry-After` (or exponential backoff) and throws
-  a `FetchRetryExhaustedError` when retries are exhausted, so a throttled read surfaces as a sync
-  error instead of silently dropping documents.
+- **Bound retries and request time.** Reads retry HTTP 429/502/503/504 with `Retry-After`
+  or exponential backoff. Writes retry HTTP 429. A gateway failure during a write is
+  ambiguous, so the request wrapper surfaces it immediately. The 30-second deadline
+  applies to a request and its retries, including the response body.
+- **Check read status.** The fetch wrapper surfaces failed read responses other than
+  HTTP 404 and rejects partial content. Deletion and repair use document-list queries
+  scoped to a single URL so network errors propagate through Soukai.
 - **Bound concurrency.** The Soukai engine is configured with `concurrentFetchBatchSize: 2` so
   document fetches are not fired ten-at-a-time.
 
@@ -154,6 +195,5 @@ to:
 4. Retrying the load.
 
 This repairs existing corrupted Pod data in place and keeps unrelated triples (from other
-applications sharing the document) untouched. The fallback runs only for genuine parse failures: a
-`FetchRetryExhaustedError` (persistent rate limiting or server error) is rethrown instead, so a
-throttled Pod does not trigger a storm of repair reads.
+applications sharing the document) untouched. Transport errors surface directly so a
+throttled or stalled Pod does not trigger repair reads.

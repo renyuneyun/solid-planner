@@ -1,4 +1,4 @@
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onScopeDispose } from 'vue'
 import { useTaskStore } from '@/stores/tasks'
 import { TaskClass } from '@/models/TaskClass'
 import { useIndexedDBStorage } from './useIndexedDBStorage'
@@ -7,7 +7,12 @@ import { getIndexedDBStorage } from '@/storage/local/indexeddb-storage'
 import { getSyncService } from '@/storage/sync/sync-service'
 import type { SyncStatus } from '@/storage/sync/sync-service'
 
-const AUTO_SYNC_INTERVAL = 1000 * 60 * 10; // 10 minutes
+const AUTO_SYNC_INTERVAL = 1000 * 60 * 10 // 10 minutes
+
+const storeActivity = new WeakMap<
+  ReturnType<typeof useTaskStore>,
+  { mutation: number; load: number; writes: Set<Promise<void>> }
+>()
 
 /**
  * Composable for managing tasks with local-first architecture
@@ -19,7 +24,6 @@ export function useLocalFirstTasks() {
 
   const isLoading = ref(false)
   const error = ref<string | null>(null)
-  const syncStatus = ref<SyncStatus>('idle')
 
   // Track if this is initial load vs logout
   const isInitialLoad = ref(true)
@@ -31,29 +35,61 @@ export function useLocalFirstTasks() {
   // Create sync service (using raw IndexedDB storage for sync internals)
   const localStore = getIndexedDBStorage()
   const syncService = getSyncService(localStore)
+  const syncStatus = ref<SyncStatus>(syncService.getStatus())
 
   const isAuthenticated = computed(() => solidStorage.isAuthenticated.value)
   const isOnline = computed(() => syncStatus.value !== 'offline')
 
-  // Track in-flight local saves so the sync reload doesn't wipe optimistic updates
-  let pendingLocalSaves = 0
+  const activity = storeActivity.get(taskStore) ?? {
+    mutation: 0,
+    load: 0,
+    writes: new Set<Promise<void>>(),
+  }
+  storeActivity.set(taskStore, activity)
 
-  // Subscribe to sync status changes; reload store from local after every successful sync
+  async function trackWrite(write: Promise<void>) {
+    activity.mutation++
+    activity.writes.add(write)
+    try {
+      await write
+    } finally {
+      activity.writes.delete(write)
+    }
+  }
+
+  async function refreshTasks() {
+    const load = ++activity.load
+    while (load === activity.load) {
+      if (activity.writes.size) {
+        await Promise.allSettled(activity.writes)
+        continue
+      }
+      const mutation = activity.mutation
+      const tasks = await syncService.loadLocal()
+      if (load !== activity.load) return
+      if (mutation !== activity.mutation) continue
+
+      const { graph } = taskStore.convertTasksToGraph(tasks)
+      taskStore.loadTaskClasses(tasks, graph)
+      return
+    }
+  }
+
+  // A failed pass can still have committed updates for other tasks.
   const unsubscribeStatusChange = syncService.onStatusChange(async status => {
     syncStatus.value = status
-    if (status === 'idle' && solidStorage.getService() && pendingLocalSaves === 0) {
+    if (
+      (status === 'idle' || status === 'error') &&
+      solidStorage.getService()
+    ) {
       try {
-        const updatedTasks = await syncService.loadLocal()
-        if (updatedTasks.length > 0) {
-          const { graph } = taskStore.convertTasksToGraph(updatedTasks)
-          taskStore.loadTaskClasses(updatedTasks, graph)
-        }
+        await refreshTasks()
       } catch (err) {
         console.error('Failed to reload tasks after sync:', err)
       }
     }
   })
-  onUnmounted(() => unsubscribeStatusChange())
+  onScopeDispose(unsubscribeStatusChange)
 
   // Watch for Solid service initialization and update sync service
   watch(
@@ -88,11 +124,7 @@ export function useLocalFirstTasks() {
     error.value = null
 
     try {
-      const localTasks = await syncService.loadLocal()
-      if (localTasks.length > 0) {
-        const { graph } = taskStore.convertTasksToGraph(localTasks)
-        taskStore.loadTaskClasses(localTasks, graph)
-      }
+      await refreshTasks()
     } catch (err) {
       error.value = err instanceof Error ? err.message : 'Failed to load tasks'
       console.error('Failed to load tasks:', err)
@@ -111,9 +143,7 @@ export function useLocalFirstTasks() {
     try {
       // Save to local storage first (instant)
       const allTasks = Array.from(taskStore.taskMap.values())
-      for (const task of allTasks) {
-        await syncService.saveLocal(task)
-      }
+      await trackWrite(syncService.saveLocalTasks(allTasks))
 
       // Then sync to remote in background
       if (solidStorage.getService()) {
@@ -138,9 +168,8 @@ export function useLocalFirstTasks() {
     // Optimistic update: show in UI immediately
     taskStore.addTaskClass(taskClass)
 
-    pendingLocalSaves++
     try {
-      await syncService.saveLocal(taskClass)
+      await trackWrite(syncService.saveLocal(taskClass))
 
       // Sync to remote in background
       if (solidStorage.getService()) {
@@ -152,8 +181,6 @@ export function useLocalFirstTasks() {
       error.value = err instanceof Error ? err.message : 'Failed to save task'
       console.error('Failed to save task:', err)
       throw err
-    } finally {
-      pendingLocalSaves--
     }
   }
 
@@ -164,9 +191,8 @@ export function useLocalFirstTasks() {
     // Optimistic update: show in UI immediately
     taskStore.updateTaskClass(taskClass)
 
-    pendingLocalSaves++
     try {
-      await syncService.saveLocal(taskClass)
+      await trackWrite(syncService.saveLocal(taskClass))
 
       // Then sync to remote in background
       if (solidStorage.getService()) {
@@ -178,8 +204,6 @@ export function useLocalFirstTasks() {
       error.value = err instanceof Error ? err.message : 'Failed to update task'
       console.error('Failed to update task:', err)
       throw err
-    } finally {
-      pendingLocalSaves--
     }
   }
 
@@ -196,13 +220,25 @@ export function useLocalFirstTasks() {
       return
     }
 
-    // Remove from store
+    const urls = taskStore.graph.getAllDescendantIds(taskId).map(id => {
+      const entry = id === taskId ? task : taskStore.taskMap.get(id)
+      return entry?.fullId || `temp:${id}`
+    })
+    const parent = task.parentId
+      ? taskStore.taskMap.get(task.parentId)
+      : undefined
     taskStore.removeTaskClass(taskId)
 
     try {
-      // Delete from local and remote
-      if (task.fullId) {
-        await syncService.deleteTask(task.fullId)
+      await trackWrite(
+        urls.length > 1 || parent
+          ? syncService.deleteSubtree(urls, parent)
+          : syncService.deleteTask(urls[0]),
+      )
+      if (solidStorage.getService()) {
+        syncService.sync().catch(err => {
+          console.error('Background sync failed:', err)
+        })
       }
     } catch (err) {
       error.value = err instanceof Error ? err.message : 'Failed to delete task'
@@ -218,7 +254,6 @@ export function useLocalFirstTasks() {
     return syncService.sync()
   }
 
-  // Initialize on first use
   // Initialize on first use
   watch(
     isAuthenticated,

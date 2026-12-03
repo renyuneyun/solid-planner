@@ -17,9 +17,37 @@ export class FetchRetryExhaustedError extends Error {
   }
 }
 
+export class SolidFetchError extends Error {
+  readonly cause?: unknown
+
+  constructor(message: string, cause?: unknown) {
+    super(message)
+    this.name = 'SolidFetchError'
+    this.cause = cause
+  }
+}
+
+export function isSolidFetchError(error: unknown): boolean {
+  const seen = new Set<Error>()
+  while (error instanceof Error && !seen.has(error)) {
+    if (
+      error instanceof SolidFetchError ||
+      error instanceof FetchRetryExhaustedError ||
+      error.name === 'TimeoutError' ||
+      error.name === 'AbortError'
+    )
+      return true
+    seen.add(error)
+    error = (error as Error & { cause?: unknown }).cause
+  }
+  return false
+}
+
 const DEFAULT_RETRYABLE_STATUSES = [429, 502, 503, 504]
 
 export interface RateLimitRetryOptions {
+  /** Request deadline including backoff and response body. Default 30 seconds. */
+  timeoutMs?: number
   /** Maximum number of retries after the initial attempt. Default 4. */
   maxRetries?: number
   /** Base delay (ms) for exponential backoff. Default 375. */
@@ -30,8 +58,19 @@ export interface RateLimitRetryOptions {
   retryableStatuses?: number[]
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+  })
 }
 
 /**
@@ -71,6 +110,7 @@ export function withRateLimitRetry(
   options: RateLimitRetryOptions = {},
 ): typeof fetch {
   const {
+    timeoutMs = 30_000,
     maxRetries = 4,
     baseDelayMs = 375,
     maxDelayMs = 8000,
@@ -85,23 +125,50 @@ export function withRateLimitRetry(
           ? input.url
           : input.toString()
 
-    let response = await fetchFn(input, init)
-    let attempt = 0
+    const request = input instanceof Request ? input : undefined
+    const method = (init?.method ?? request?.method ?? 'GET').toUpperCase()
+    const readOnly = method === 'GET' || method === 'HEAD'
+    const callerSignal = init?.signal ?? request?.signal
+    const deadline = AbortSignal.timeout(timeoutMs)
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, deadline])
+      : deadline
 
-    while (retryableStatuses.includes(response.status) && attempt < maxRetries) {
+    let attempt = 0
+    while (true) {
+      signal.throwIfAborted()
+      let response: Response
+      try {
+        response = await fetchFn(input, { ...init, signal })
+      } catch (err) {
+        signal.throwIfAborted()
+        throw new SolidFetchError(`Request to ${url} failed`, err)
+      }
+
+      if (!retryableStatuses.includes(response.status)) {
+        const completeRead =
+          method === 'GET' ? response.status === 200 : response.ok
+        if (readOnly && !completeRead && response.status !== 404) {
+          throw new SolidFetchError(
+            `Request to ${url} failed with HTTP ${response.status}`,
+          )
+        }
+        return response
+      }
+      if (!readOnly && response.status !== 429) {
+        throw new SolidFetchError(
+          `Request to ${url} failed with HTTP ${response.status}`,
+        )
+      }
+      if (attempt >= maxRetries) {
+        throw new FetchRetryExhaustedError(url, response.status)
+      }
       const delay =
         parseRetryAfterDelayMs(response.headers.get('retry-after')) ??
         Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
-      await sleep(delay)
+      await sleep(delay, signal)
 
-      response = await fetchFn(input, init)
       attempt++
     }
-
-    if (retryableStatuses.includes(response.status)) {
-      throw new FetchRetryExhaustedError(url, response.status)
-    }
-
-    return response
   }
 }
