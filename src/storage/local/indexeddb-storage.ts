@@ -1,5 +1,6 @@
 import { openDB } from 'idb'
 import type { DBSchema, IDBPDatabase } from 'idb'
+import { v4 as uuidv4 } from 'uuid'
 
 /**
  * IndexedDB schema for local task storage
@@ -19,6 +20,7 @@ interface TaskDB extends DBSchema {
       subTaskUrls?: string[]
       parentTaskUrl?: string
       lastModified: string // ISO string for sync
+      revision?: string
       syncStatus: 'synced' | 'pending' | 'conflict' | 'deleted'
     }
     indexes: {
@@ -33,6 +35,19 @@ interface TaskDB extends DBSchema {
       value: string | number | boolean
     }
   }
+}
+
+export type StoredTask = TaskDB['tasks']['value']
+
+function matchesSnapshot(
+  current: StoredTask | undefined,
+  expected: StoredTask | undefined,
+) {
+  return (
+    current?.revision === expected?.revision &&
+    current?.lastModified === expected?.lastModified &&
+    current?.syncStatus === expected?.syncStatus
+  )
 }
 
 /**
@@ -70,18 +85,21 @@ export class IndexedDBTaskStorage {
    * Save task to local storage
    * Accepts dates as either Date objects or ISO strings for flexibility
    */
-  async saveTask(task: {
-    url: string
-    title: string
-    description?: string
-    priority?: number
-    dateCreated?: Date | string
-    startDate?: Date | string
-    endDate?: Date | string
-    status?: string
-    subTaskUrls?: string[]
-    parentTaskUrl?: string
-  }): Promise<void> {
+  async saveTask(
+    task: {
+      url: string
+      title: string
+      description?: string
+      priority?: number
+      dateCreated?: Date | string
+      startDate?: Date | string
+      endDate?: Date | string
+      status?: string
+      subTaskUrls?: string[]
+      parentTaskUrl?: string
+    },
+    sync?: { expected: StoredTask | undefined },
+  ): Promise<void> {
     if (!this.db) await this.init()
 
     // Helper to convert Date | string to ISO string
@@ -91,7 +109,7 @@ export class IndexedDBTaskStorage {
       return date.toISOString()
     }
 
-    const taskData = {
+    const taskData: StoredTask = {
       url: task.url,
       title: task.title,
       description: task.description,
@@ -103,10 +121,32 @@ export class IndexedDBTaskStorage {
       subTaskUrls: task.subTaskUrls,
       parentTaskUrl: task.parentTaskUrl,
       lastModified: new Date().toISOString(),
-      syncStatus: 'pending' as const,
+      revision: uuidv4(),
+      syncStatus: sync ? 'synced' : 'pending',
     }
 
-    await this.db!.put('tasks', taskData)
+    if (sync) {
+      await this.applySyncResult(task.url, sync.expected, taskData)
+    } else {
+      await this.db!.put('tasks', taskData)
+    }
+  }
+
+  /**
+   * Apply a sync result only if the record still matches the version the sync read.
+   */
+  private async applySyncResult(
+    url: string,
+    expected: StoredTask | undefined,
+    result?: StoredTask,
+  ) {
+    const transaction = this.db!.transaction('tasks', 'readwrite')
+    const current = await transaction.store.get(url)
+    if (matchesSnapshot(current, expected)) {
+      if (result) await transaction.store.put(result)
+      else await transaction.store.delete(url)
+    }
+    await transaction.done
   }
 
   /**
@@ -137,14 +177,30 @@ export class IndexedDBTaskStorage {
   /**
    * Mark task as synced
    */
-  async markAsSynced(url: string): Promise<void> {
+  async markAsSynced(expected: StoredTask): Promise<void> {
     if (!this.db) await this.init()
 
-    const task = await this.db!.get('tasks', url)
-    if (task) {
-      task.syncStatus = 'synced'
-      await this.db!.put('tasks', task)
-    }
+    await this.applySyncResult(expected.url, expected, {
+      ...expected,
+      syncStatus: 'synced',
+    })
+  }
+
+  async remapTask(expected: StoredTask, url: string): Promise<boolean> {
+    if (!this.db) await this.init()
+
+    const transaction = this.db!.transaction('tasks', 'readwrite')
+    const current = await transaction.store.get(expected.url)
+    const syncStatus = !current
+      ? 'deleted'
+      : matchesSnapshot(current, expected)
+        ? 'synced'
+        : current.syncStatus
+
+    await transaction.store.put({ ...(current ?? expected), url, syncStatus })
+    if (expected.url !== url) await transaction.store.delete(expected.url)
+    await transaction.done
+    return syncStatus !== 'synced'
   }
 
   /**
@@ -176,9 +232,13 @@ export class IndexedDBTaskStorage {
   /**
    * Delete task from local storage
    */
-  async deleteTask(url: string): Promise<void> {
+  async deleteTask(url: string, expected?: StoredTask): Promise<void> {
     if (!this.db) await this.init()
-    await this.db!.delete('tasks', url)
+    if (expected) {
+      await this.applySyncResult(url, expected)
+    } else {
+      await this.db!.delete('tasks', url)
+    }
   }
 
   /**

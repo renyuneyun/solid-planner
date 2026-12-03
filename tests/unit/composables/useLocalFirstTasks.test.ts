@@ -20,6 +20,7 @@ const createSyncServiceMock = () => ({
   deleteTask: vi.fn(),
   onStatusChange: vi.fn().mockImplementation(() => () => {}),
   setRemoteService: vi.fn(),
+  isAutoSyncRunning: vi.fn().mockReturnValue(false),
   startAutoSync: vi.fn(),
   stopAutoSync: vi.fn(),
 })

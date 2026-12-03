@@ -6,7 +6,7 @@
 
 Bidirectional merge between IndexedDB (local) and the Solid Pod (remote). Runs on login, on a 10-minute auto-sync timer, and on demand via `manualSync()`.
 
-## 4-phase algorithm
+## Sync algorithm
 
 ### Phase 1a — Push deletions
 
@@ -18,26 +18,22 @@ For each local tombstone (`syncStatus = 'deleted'`):
 ### Phase 1b — Push active local tasks
 
 For each non-deleted local task:
-- **New task** (`temp:` URL): create in remote, record the old→new URL mapping.
-- **Exists in both, local is pending**: merge via `mergeAndUpdate` (see conflict resolution below).
+- **New task** (`temp:` URL): create in remote, then update the local record to use the canonical Pod URL.
+- **Exists in both, local is pending**: merge via `mergeAndUpdate` (see conflict resolution below). After a push succeeds, mark the version that was sent as synced.
 - **Exists locally but not remotely**:
   - `syncStatus = 'synced'` → was deleted on another device; remove locally.
   - `syncStatus = 'pending'` → conflict; apply the configured strategy (default `local-wins` recreates the task remotely).
 
-### Phase 2 — Update URLs for new tasks
+After a remote task is created or recreated, replace the old local record with the canonical Pod URL in a single IndexedDB transaction. If a newer version arrived during the push, carry it over to the new URL and sync it in a follow-up pass.
 
-Replace `temp:` local records with the canonical Pod URL from the mapping built in Phase 1b, then mark them as `synced`.
+### Phase 2 — Pull remote tasks
 
-### Phase 3 — Pull remote tasks
-
-For each remote task not already handled in Phase 2:
+For each remote task not already handled in Phase 1:
 - **Not in local**: add to local and mark `synced`.
 - **Both `synced`**: if remote `updatedAt` is newer, overwrite local.
 - **Local `pending`**: already handled in Phase 1b; skip.
 
-### Phase 4 — Mark all synced
-
-Set `syncStatus = 'synced'` for all remaining non-temp local tasks.
+Sync updates and deletions compare the current IndexedDB record with the version read at the start of the pass. A newer edit stays pending, even if both writes have the same timestamp.
 
 ## Conflict resolution strategies
 
@@ -86,7 +82,7 @@ Device A and B both modify the same task offline:
 3. Device B syncs → Phase 1b: task exists in both, B is pending → `mergeAndUpdate`.
    - `local-wins`: B's version overwrites remote.
    - `last-write-wins`: whichever `lastModified` is later wins.
-4. Device A syncs again → Phase 3: remote is now newer → pulls B's version.
+4. Device A syncs again → Phase 2: remote is now newer → pulls B's version.
 
 **Scenario 2: Deleted on another device, no local changes**
 
@@ -105,7 +101,7 @@ Device A and B both modify the same task offline:
 **Scenario 4: New task on another device**
 
 1. Device A creates and syncs a task.
-2. Device B syncs → Phase 3: new remote task → save locally and mark synced.
+2. Device B syncs → Phase 2: new remote task → save locally and mark synced.
 
 ## Singleton
 
@@ -118,10 +114,13 @@ Device A and B both modify the same task offline:
 ## Write serialization
 
 All remote-mutating operations (`sync()` and `deleteTask()`) are serialized behind a
-promise-based write queue (`withWriteLock`). A remote delete can never overlap an
+promise-based write lock. A remote delete can never overlap an
 in-progress sync's `save()` on the same document, which would otherwise corrupt the
 document via Soukai's non-atomic read→`DELETE DATA`→`INSERT DATA` update (see the
 "Self-healing" note below).
+
+Local edits continue to save while the Pod is busy. Sync requests arriving during a pass
+share the active promise and schedule a follow-up pass to pick up those edits.
 
 ## Rate limiting and fetch safety
 
